@@ -17,7 +17,7 @@ import (
 	"github.com/larytet/ticksim/strategy"
 )
 
-// MarkoutHorizons of our fills; -1 is the close (the last midpoint of the day).
+// MarkoutHorizons of our fills; -1 is the close (the midpoint at 16:00 New York time, see mids.closeTouch).
 var MarkoutHorizons = []time.Duration{time.Millisecond, 100 * time.Millisecond, time.Second, 10 * time.Second, time.Minute, -1}
 
 // Summary of one symbol in one variant (OUT-1).
@@ -154,8 +154,9 @@ func (e *Engine) Summarize(day string) []Summary {
 		s.Trading = a.Cash
 		if closeOK {
 			s.Trading += float64(a.Inv) * closeMid
-			// the book after hours can be one-sided or crossed: the last valid touch of the day
-			s.FlattenCost = float64(abs(a.Inv)) * float64(a.mids.lastAsk-a.mids.lastBid) / 2 / event.PriceScale
+			// marked and flattened at the 16:00 touch: after hours the quote is often a stub far from the market
+			bid, ask, _ := a.mids.closeTouch()
+			s.FlattenCost = float64(abs(a.Inv)) * float64(ask-bid) / 2 / event.PriceScale
 		}
 		s.Net = s.Trading + s.Rebates - s.TakeFees - s.FlattenCost
 		out = append(out, s)

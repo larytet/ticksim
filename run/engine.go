@@ -200,7 +200,11 @@ type mids struct {
 	ts               []int64
 	mid2             []int64
 	last             int64
-	lastBid, lastAsk int64 // the last valid (uncrossed) touch, for the flatten cost
+	lastBid, lastAsk int64 // the last valid (uncrossed) touch of the day
+	// the close: the last valid touch at or before 16:00 New York time. After hours the touch is often a stub quote
+	// far from the market, so positions are marked and flattened here, not at the day's last quote.
+	closeAt            int64
+	closeBid, closeAsk int64
 }
 
 func (m *mids) after(b *book.Book, ts int64) {
@@ -210,6 +214,12 @@ func (m *mids) after(b *book.Book, ts int64) {
 		return
 	}
 	m.lastBid, m.lastAsk = bid, ask
+	if m.closeAt == 0 {
+		_, m.closeAt = book.RegularHours(ts)
+	}
+	if ts <= m.closeAt {
+		m.closeBid, m.closeAsk = bid, ask
+	}
 	if v := bid + ask; v != m.last {
 		m.ts = append(m.ts, ts)
 		m.mid2 = append(m.mid2, v)
@@ -226,9 +236,16 @@ func (m *mids) at(ts int64) (float64, bool) {
 	return float64(m.mid2[i]) / 2 / event.PriceScale, true
 }
 
-func (m *mids) close() (float64, bool) {
-	if len(m.mid2) == 0 {
-		return 0, false
+// closeTouch is the touch positions are marked at: the regular close, or the day's last valid touch for a day
+// without one (a sample, a day that only trades after hours).
+func (m *mids) closeTouch() (bid, ask int64, ok bool) {
+	if m.closeAsk > 0 {
+		return m.closeBid, m.closeAsk, true
 	}
-	return float64(m.mid2[len(m.mid2)-1]) / 2 / event.PriceScale, true
+	return m.lastBid, m.lastAsk, m.lastAsk > 0
+}
+
+func (m *mids) close() (float64, bool) {
+	bid, ask, ok := m.closeTouch()
+	return float64(bid+ask) / 2 / event.PriceScale, ok
 }

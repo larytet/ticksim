@@ -260,8 +260,8 @@ func TestOVL3_NewPriceAndSwitches(t *testing.T) {
 	}
 }
 
-// An execution printed at another price (ITCH C) fills like an E at its displayed price: rule 2 behind us, rule 3
-// through our price, whatever the printed price (the shadow tests on real days require it).
+// An execution printed at a better price than displayed (ITCH C) counts at the printed price: ours at the displayed
+// price are not reached (no rule 2), ours at the printed price or through it fill (rule 3). An E fills by rules 2, 3.
 func TestOVL_ExecPricePrint(t *testing.T) {
 	for _, c := range []event.Kind{event.Exec, event.ExecPrice} {
 		g := &seqGen{}
@@ -273,15 +273,19 @@ func TestOVL_ExecPricePrint(t *testing.T) {
 			g.ev(event.Exec, 20, 1, B, P, 100),
 			g.ev(event.Exec, 20, 2, B, P, 100),  // nothing ahead of us now
 			g.ev(event.Add, 21, 3, B, P, 100),   // behind us
-			g.ev(c, 30, 3, B, P, 50),            // the order behind us: rule 2, whatever the printed price
+			g.ev(c, 30, 3, B, P, 50),            // the order behind us: E rule 2; C printed at P+T: not reached
 			g.ev(event.Add, 40, 4, B, P-T, 100), // a worse level
-			g.ev(c, 50, 4, B, P-T, 100),         // displayed through our price: rule 3, printed at P for C
+			g.ev(c, 50, 4, B, P-T, 100),         // displayed through our price, printed at it for C: rule 3 both
 		)
 		if c == event.ExecPrice {
-			evs[6].Price, evs[8].Price = P+T/2, P
+			evs[6].Price, evs[8].Price = P+T, P
 		}
 		run(s, evs...)
-		rules(t, s, 2, 3)
+		if c == event.Exec {
+			rules(t, s, 2, 3)
+		} else {
+			rules(t, s, 3)
+		}
 	}
 }
 

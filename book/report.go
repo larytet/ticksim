@@ -142,6 +142,9 @@ type crossClock struct {
 
 var newYork, _ = time.LoadLocation("America/New_York")
 
+// RegularHours returns 09:30 and 16:00 New York time of the day of ts, in ns since the epoch.
+func RegularHours(ts int64) (open, close int64) { return regularHours(ts) }
+
 func regularHours(ts int64) (open, close int64) {
 	t := time.Unix(0, ts).In(newYork)
 	y, m, d := t.Date()

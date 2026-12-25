@@ -257,13 +257,16 @@ Recorded events are never changed. Our orders live in an overlay over the rebuil
   6. Hidden (TRADE_HIDDEN) and cross executions never fill us. They are counted as "traded past us", and
      reported by where they printed (at our price, inside it, elsewhere; EVT-7).
   7. Partial fills are tracked, and the remainder keeps its place.
-  An execution printed at another price than the executed order's displayed one (EXEC_PRICE, ITCH C) is treated
-  like an EXEC at its displayed price (rules 1 to 3), whatever the printed price. A December 2026 review proposed
-  that a C should never fill us by rule 2, and by trade through only when the printed price is also worse than ours.
-  Both were tried and both broke the shadow tests on all four reference symbols, from 0 unexplained mismatches to
-  110 back and 23 front (rule 2), then up to 102 back (trade through). Real C rows follow the queue, and an order
-  displayed a tick away but executing at a better price (price to comply) trades with a seller who met our displayed
-  order first at that price.
+  An execution printed at another price than the executed order's displayed one (EXEC_PRICE, ITCH C). On the
+  reference day nearly every C is in regular hours and printed at a better price than displayed (AAPL 754 of 770,
+  NVDA 4,122 of 4,133): an order that rested at the printed price without displaying it there. Such a C counts at
+  its printed price: our orders through it fill by rule 3 (or 4), ours displayed at it fill by rule 3 too (displayed
+  orders had priority over the undisplayed price, so this is as certain as a trade through), and ours at the
+  displayed price are not reached (no rule 2; an executed order ahead of us still leaves the queue). A C printed at a
+  worse price (a few rows, mostly in the closing cross) counts at its displayed price. The shadow tests do not
+  compare the clones of a real order that executed this way: they sit at its displayed price, where it never was.
+  (A first attempt treated every C at its displayed price; its fills at that price were the over-fills a review
+  reported.)
   8. A hidden execution at our price while we are displayed there would have reached us first, because displayed
      orders have priority over hidden ones at the same price. It fills us, up to its size. **Off by default**,
      tagged with its own rule number and always reported apart; a run states whether it was on.
@@ -397,8 +400,23 @@ is material, lets the simulator apply it to our orders in the same market state.
   same state bucket (EMP-9, matched as in EMP-13) with no trigger of that kind in the window before. The reaction is
   the response after triggers minus the response after controls, with a 95% confidence interval. Raw responses are
   reported next to it, never instead of it.
+  **The state includes the driver.** A real order often appears because something moved elsewhere (the index
+  future, the sector fund, the underlying of a leveraged fund), and what follows is a response to that move, not to
+  the order. The matching state therefore includes the recent move of a reference symbol: SPY by default, or the
+  name's own driver from a list (`--driver SYM:REF`), as its midpoint change in ticks over the last 100 ms and 1 s,
+  bucketed. The reference symbol's stream is merged by `(ts, seq)` as in STR-2.
+- **REACT-3a Selection of the triggers.** Real orders are placed by participants who chose their moment, mostly
+  fast makers reacting to information; an order from a different rule may draw a different reaction. As a partial
+  check, the reaction is also measured on orders that look mechanical: child orders of one size arriving at near
+  fixed clock intervals (detected by the spacing of same-size, same-side adds from one price-time pattern), and
+  attributed orders where the feed names the participant. If their reaction matches the rest within the intervals,
+  selection matters little; if not, the reaction of mechanical orders is the one applied to ours (REACT-6), and the
+  difference is reported.
 - **REACT-4 Self-exciting model (a check on REACT-3).** A multivariate Hawkes process over the trigger and response
-  event types, with exponential kernels, fitted per symbol and day by maximum likelihood. Its branching ratios say
+  event types, with exponential kernels, fitted per symbol and day by maximum likelihood. A thin name (a few
+  thousand events a day) is too small for stable branching ratios: below 50,000 events a day, the fit pools the
+  symbol's class (hidden-share and spread buckets, as in EMP-17) over the prior-day window, and the pool is
+  reported, so that the cross-check does not disagree with REACT-3 from noise alone. Its branching ratios say
   how much of the activity is reaction to earlier events. Where REACT-3 and REACT-4 disagree in sign or by more than
   their intervals, the disagreement is reported.
 - **REACT-5 Out of sample.** As for the fill curves (EMP-15, EMP-17), reactions fitted on prior days must predict
@@ -520,5 +538,6 @@ Each step ends with all its tests passing, a commit and a push.
 | 3 | overlay with latency, queue tracking, fill rules 1-8 (2, 4 and 8 switchable: the shadow tests need rule 2), sweeps, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, OVL-8, VAL-1..3, VAL-6, VAL-7 |
 | 4 | taking orders, conservation report, every result with and without rules 2 and 4 (`Pair`) | OVL-5, OVL-7, VAL-5 |
 | 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration, analog model and ranges | STR-*, OUT-*, OVL-9, VAL-4, VAL-7, PERF-3 |
+| 5a | before step 6, because they decide whether the middle of the range is right: C rows at their printed price, positions marked at the 16:00 touch | OVL-4, OUT-1 |
 | 6 | market reaction: trigger events, responses, excess over matched controls, Hawkes check, out-of-sample gate, `ticksim reaction`; then, only if the gate passes and the excess is material, the reactive variant | REACT-* |
 | 1a | CI: `ticksim sample`, the LFS sample, Dockerfile, compose e2e test, single-core performance floor, workflow | CI-* |

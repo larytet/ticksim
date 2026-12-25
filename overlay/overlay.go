@@ -665,12 +665,20 @@ func (s *Sim) exec(ev *event.Event, info *book.OrderInfo, n int64) {
 			shared = left
 		}
 	}
-	// an execution printed at another price than the order's displayed one (ITCH C) is treated like an E at its
-	// displayed price: the shadow tests on real days show that C rows follow the queue and trade through like E rows
+	// An execution printed at a better price than the order displays (ITCH C; nearly every C in regular hours) is an
+	// order that rested at the printed price without displaying it there. The incoming order went down to the
+	// printed price only: our orders through it fill (rules 3, 4), and so do ours displayed at it, which had priority
+	// over the undisplayed price (rule 3, as certain as a trade through); ours at the displayed price were not
+	// reached. A C printed at a worse price (a few rows, mostly in the closing cross) counts at its displayed price.
+	px := info.Price
+	improved := ev.Kind == event.ExecPrice && sl.better(ev.Price, info.Price)
+	if improved {
+		px = ev.Price
+	}
 	var ids []int32
 	// trade through: our orders at better prices than the executed one, best first (rules 3 and 4)
 	for _, p := range sl.prices {
-		if !sl.better(p, info.Price) {
+		if !sl.better(p, px) && !(improved && p == px) {
 			break
 		}
 		ids = append(ids[:0], sl.byPrice[p].orders...)
@@ -704,6 +712,12 @@ func (s *Sim) exec(ev *event.Event, info *book.OrderInfo, n int64) {
 	ids = append(ids[:0], l.orders...)
 	for _, id := range ids {
 		o := &s.Orders[id]
+		if improved { // the executed order was not really at this price: it leaves the queue, nothing reached us
+			if rk.less(o.Key) {
+				o.Ahead = max(0, o.Ahead-n)
+			}
+			continue
+		}
 		rule := uint8(2)
 		if rk.less(o.Key) {
 			o.Ahead = max(0, o.Ahead-n)

@@ -101,7 +101,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-O-16 | unit | Rule 8 (off by default): a hidden print at our price while we are displayed fills us only when switched on, tagged 8, reported apart. | OVL-4 |
 | TEST-O-17 | unit | Sweeps: a trade-through across three levels at one timestamp fills us once, not once per level; executions at different timestamps are separate sweeps. | OVL-8 |
 | TEST-O-15 | unit | With rules 2 and 4 off, rule 2 fills disappear and rule 4 fills become rule 3 (a trade through is certain); nothing else changes. | OVL-7 |
-| TEST-O-18 | unit | An EXEC_PRICE fills like an EXEC at its displayed price (rules 2 and 3), whatever its printed price; the host shadow tests (TEST-V-1, TEST-V-2) are the evidence.  | OVL-4 |
+| TEST-O-18 | unit | An EXEC_PRICE printed at a better price than displayed counts at the printed price: no rule 2 at the displayed price, rule 3 at and through the printed one; the same case as EXEC fills by rules 2 and 3. The shadow tests leave out real orders executed this way. | OVL-4 |
 
 ## V. Validation (steps 3 to 5)
 
@@ -120,6 +120,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 | id | level | checks | covers |
 |---|---|---|---|
 | TEST-S-1 | unit | The strategy is called after each event with the book through it, never later. | STR-1 |
+| TEST-S-7 | unit | Positions are marked and flattened at the 16:00 touch, not at an after-hours stub quote; a day without regular hours falls back to its last valid touch. | OUT-1 |
 | TEST-S-2 | unit | Multi-symbol merge order by `(ts, seq)`; netted inventory; an order on Y decided on X's event lands at X's time plus latency, not Y's last event's. | STR-2 |
 | TEST-S-3 | sample | Output tables have their columns, and the totals restricted to rules 1 and 3 are present. | OUT-1 |
 | TEST-S-4 | sample | Each stress flag changes what it should change and nothing else. | OUT-2 |
@@ -133,6 +134,9 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-R-1 | unit | Triggers on a hand-written day: each kind (join, new inside price, behind, level emptied, sweep) is found once, with its state and size relative to the queue. | REACT-1 |
 | TEST-R-2 | unit | Responses per window at the trigger's price, at both touches and over the book are exact on a hand-written day; an event exactly at the window end is inside it. | REACT-2 |
 | TEST-R-3 | unit | Excess: with planted extra adds after every trigger, the excess equals the planted amount; with activity independent of the triggers (a burst before and after), the excess is zero within its interval while the raw response is not. | REACT-3 |
+| TEST-R-3a | unit | A common outside cause: a planted move of the reference symbol causes both the trigger and the response; with the driver in the matching state the excess is zero within its interval, without it it is not. | REACT-3 |
+| TEST-R-3b | unit | Mechanical orders: same-size adds at fixed intervals are detected as such and their reaction is reported apart; random-time adds are not. | REACT-3a |
+| TEST-R-4b | unit | Pooling: a symbol below 50,000 events a day is fitted with its class over the window, and the pool is named in the output. | REACT-4 |
 | TEST-R-4 | unit | Hawkes fit on events simulated from known parameters (seeded): the branching ratios are recovered within 10%. | REACT-4 |
 | TEST-R-5 | host | Reaction tables on AAPL and A for the reference day: written, intervals reported, the out-of-sample verdict printed when prior days are cached (reported, not asserted: the gate is a finding). | REACT-5, REACT-7 |
 | TEST-R-6 | unit | Reactive variant (only if built): synthetic events are seeded and reproducible, tagged, kept out of the recorded fills, and with a zero reaction the variant equals the point variant. | REACT-6 |

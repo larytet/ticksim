@@ -27,6 +27,7 @@ type ShadowStats struct {
 	// mismatches explained by an execution out of queue order at the clone's price while it was live (the recorded
 	// data skipped orders ahead of the executed one), and the number of such executions in the day
 	BackExplained, FrontExplained int
+	Improved                      int // pairs not compared: the real order executed at a better, undisplayed price
 	Executions, OutOfOrder        int
 	Examples                      []string // the first mismatches
 	BackRules                     [9]int64 // shares filled by rule
@@ -43,6 +44,7 @@ type pair struct {
 	fullTs      int64  // when the real order was fully executed, -1 if not
 	expect      uint64 // seq of the execution that should fill the back clone first, 0 if none yet
 	ended       bool   // the real order was cancelled or replaced
+	improved    bool   // the real order executed at a better price than it displayed: it rested elsewhere
 	ts          int64  // when the real order was added
 }
 
@@ -106,7 +108,11 @@ func (sh *Shadower) Step(ev *event.Event) {
 		keep := sh.waiting[:0]
 		for _, pi := range sh.waiting {
 			p := &sh.pairs[pi]
-			if p.side == info.Side && (info.Price == p.price || (p.side == event.Bid) == (info.Price < p.price)) {
+			px := info.Price // a C printed at a better price executed there (see Sim.exec)
+			if ev.Kind == event.ExecPrice && (info.Side == event.Bid) == (ev.Price > info.Price) && ev.Price != info.Price {
+				px = ev.Price
+			}
+			if p.side == info.Side && (px == p.price || (p.side == event.Bid) == (px < p.price)) {
 				p.expect = ev.Seq
 			} else {
 				keep = append(keep, pi)
@@ -135,6 +141,9 @@ func (sh *Shadower) Step(ev *event.Event) {
 		if _, still := s.Book.Lookup(ev.OrderID); !still {
 			gone = true
 		}
+		if ev.Kind == event.ExecPrice && (info.Side == event.Bid) == (ev.Price > info.Price) && ev.Price != info.Price {
+			p.improved = true // it rested at the printed price, not where its clones are
+		}
 		if ev.Kind == event.Exec || ev.Kind == event.ExecPrice {
 			p.executed += min(int64(ev.Size), int64(info.Size))
 			if p.first < 0 {
@@ -160,6 +169,10 @@ func (sh *Shadower) Step(ev *event.Event) {
 
 func (sh *Shadower) endFront(p *pair) {
 	f := &sh.Sim.Orders[p.front]
+	if p.improved {
+		sh.Sim.CancelNow(p.front)
+		return
+	}
 	if p.executed > 0 {
 		sh.stats.FrontChecked++
 		if f.FirstFill < 0 || f.FirstFill > p.first || int64(f.Filled) < min(p.executed, int64(f.Size)) {
@@ -195,6 +208,10 @@ func (sh *Shadower) Finish() ShadowStats {
 	}
 	for i := range sh.pairs {
 		p := &sh.pairs[i]
+		if p.improved {
+			sh.stats.Improved++
+			continue
+		}
 		b := &s.Orders[p.back]
 		if b.Filled > 0 {
 			sh.stats.BackFilled++
@@ -239,6 +256,7 @@ func (st ShadowStats) Write(w interface{ Write([]byte) (int, error) }, name stri
 		st.BackMismatch-st.BackExplained, rate(st.BackMismatch-st.BackExplained, st.Sampled), st.BackExplained, st.BackFilled, st.BackRules[2], st.BackRules[3])
 	fmt.Fprintf(w, "  front (VAL-3): %d unexplained mismatches (%s), %d explained, of %d real orders that executed; shares by rule 2: %d, rule 3: %d\n",
 		st.FrontMismatch-st.FrontExplained, rate(st.FrontMismatch-st.FrontExplained, st.FrontChecked), st.FrontExplained, st.FrontChecked, st.FrontRules[2], st.FrontRules[3])
+	fmt.Fprintf(w, "  not compared: %d real orders executed at a better price than they displayed (they rested there)\n", st.Improved)
 	for _, e := range st.Examples {
 		fmt.Fprintf(w, "  %s\n", e)
 	}

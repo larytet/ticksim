@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/larytet/ticksim/book"
 	"github.com/larytet/ticksim/event"
 	"github.com/larytet/ticksim/overlay"
 	"github.com/larytet/ticksim/strategy"
@@ -214,5 +215,41 @@ func TestSTR2_CrossSymbolClock(t *testing.T) {
 	// it lands after Y's add at 1010, which is ahead of it in the queue
 	if o.Ahead != 100 || o.QueueArrival != 1 {
 		t.Fatalf("%+v", o)
+	}
+}
+
+// OUT-1: positions are marked and flattened at the 16:00 New York touch, not at an after-hours stub quote.
+func TestOUT1_CloseMark(t *testing.T) {
+	_, close := book.RegularHours(1797886800000000000) // 2026-12-21
+	b := book.New()
+	var m mids
+	add := func(ts int64, id uint64, side int8, price int64) {
+		e := ev(event.Add, ts, id, id, side, price, 100)
+		b.Apply(&e)
+		m.after(b, ts)
+	}
+	add(close-2e9, 1, B, P)
+	add(close-1e9, 2, A, P+T) // the 16:00 touch: P / P+T
+	cancel := func(ts int64, id uint64) {
+		e := ev(event.Cancel, ts, 10+id, id, 0, 0, 100)
+		b.Apply(&e)
+		m.after(b, ts)
+	}
+	cancel(close+60e9, 1)
+	add(close+61e9, 3, B, P/100) // after hours: a stub bid at 1% of the price
+	mid, ok := m.close()
+	bid, ask, _ := m.closeTouch()
+	if !ok || bid != P || ask != P+T || mid != float64(2*P+T)/2/event.PriceScale {
+		t.Fatalf("close %v %v, touch %d/%d", mid, ok, bid, ask)
+	}
+	// a day without regular hours falls back to its last valid touch
+	var early mids
+	b2 := book.New()
+	for _, e := range []event.Event{ev(event.Add, close+1e9, 1, 1, B, P, 100), ev(event.Add, close+2e9, 2, 2, A, P+2*T, 100)} {
+		b2.Apply(&e)
+		early.after(b2, e.Ts)
+	}
+	if bid, ask, ok := early.closeTouch(); !ok || bid != P || ask != P+2*T {
+		t.Fatalf("fallback %d/%d %v", bid, ask, ok)
 	}
 }
