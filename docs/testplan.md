@@ -100,7 +100,8 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-O-14 | unit | Taking orders (step 4): consume level by level, never more than displayed, up to a limit, the rest cancelled; what was taken stays hidden until the next event at that level, or for a fixed time with `RecoverAfter`. | OVL-5 |
 | TEST-O-16 | unit | Rule 8 (off by default): a hidden print at our price while we are displayed fills us only when switched on, tagged 8, reported apart. | OVL-4 |
 | TEST-O-17 | unit | Sweeps: a trade-through across three levels at one timestamp fills us once, not once per level; executions at different timestamps are separate sweeps. | OVL-8 |
-| TEST-O-15 | unit | With rules 2 and 4 off, those fills disappear and nothing else changes. | OVL-7 |
+| TEST-O-15 | unit | With rules 2 and 4 off, rule 2 fills disappear and rule 4 fills become rule 3 (a trade through is certain); nothing else changes. | OVL-7 |
+| TEST-O-18 | unit | An EXEC_PRICE fills like an EXEC at its displayed price (rules 2 and 3), whatever its printed price; the host shadow tests (TEST-V-1, TEST-V-2) are the evidence.  | OVL-4 |
 
 ## V. Validation (steps 3 to 5)
 
@@ -119,7 +120,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 | id | level | checks | covers |
 |---|---|---|---|
 | TEST-S-1 | unit | The strategy is called after each event with the book through it, never later. | STR-1 |
-| TEST-S-2 | unit | Multi-symbol merge order by `(ts, seq)`; netted inventory. | STR-2 |
+| TEST-S-2 | unit | Multi-symbol merge order by `(ts, seq)`; netted inventory; an order on Y decided on X's event lands at X's time plus latency, not Y's last event's. | STR-2 |
 | TEST-S-3 | sample | Output tables have their columns, and the totals restricted to rules 1 and 3 are present. | OUT-1 |
 | TEST-S-4 | sample | Each stress flag changes what it should change and nothing else. | OUT-2 |
 | TEST-S-6 | sample | Ranges: pessimistic <= point <= optimistic fills on the sample; analog draws are seeded and reproducible. | OUT-4, OVL-9 |

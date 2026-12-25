@@ -67,6 +67,16 @@ func NewEngine(cfg Config, symbols []string, strat strategy.Strategy) *Engine {
 // Step applies one event of symbol i.
 func (e *Engine) Step(i int, ev *event.Event) {
 	a := e.Accts[i]
+	// every other symbol's clock moves to this event first, so that an action the strategy takes on another
+	// symbol now is timed from this event and not from that symbol's last one (no look-ahead across symbols)
+	if len(e.Accts) > 1 {
+		for j, b := range e.Accts {
+			if j != i {
+				b.Sim.Advance(ev.Ts)
+				b.settle()
+			}
+		}
+	}
 	a.Sim.Step(ev)
 	a.settle()
 	a.mids.after(a.Sim.Book, ev.Ts)

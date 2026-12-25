@@ -496,6 +496,17 @@ func (s *Sim) do(a action) {
 	}
 }
 
+// Advance moves the clock to ts without a recorded event of this symbol, applying every action due strictly
+// before ts, so that an action decided now (on another symbol's event) is timed from ts. It never moves back.
+func (s *Sim) Advance(ts int64) {
+	for len(s.pending) > 0 && s.pending[0].at < ts {
+		s.do(heap.Pop(&s.pending).(action))
+	}
+	if ts > s.now {
+		s.now = ts
+	}
+}
+
 // Step applies one recorded event: first every action due strictly before it (an action at T comes after every
 // recorded event at or before T), then its effect on our orders, then the event itself, then OnEvent.
 func (s *Sim) Step(ev *event.Event) {
@@ -654,6 +665,8 @@ func (s *Sim) exec(ev *event.Event, info *book.OrderInfo, n int64) {
 			shared = left
 		}
 	}
+	// an execution printed at another price than the order's displayed one (ITCH C) is treated like an E at its
+	// displayed price: the shadow tests on real days show that C rows follow the queue and trade through like E rows
 	var ids []int32
 	// trade through: our orders at better prices than the executed one, best first (rules 3 and 4)
 	for _, p := range sl.prices {
@@ -663,11 +676,10 @@ func (s *Sim) exec(ev *event.Event, info *book.OrderInfo, n int64) {
 		ids = append(ids[:0], sl.byPrice[p].orders...)
 		for _, id := range ids {
 			o := &s.Orders[id]
+			// a trade through our price is certain whatever is switched on; rule 4 only names the case of an
+			// order alone at a new inside price, so that it can be counted apart
 			rule := uint8(3)
-			if o.NewInside {
-				if !s.Cfg.Rules.Rule4 {
-					continue
-				}
+			if o.NewInside && s.Cfg.Rules.Rule4 {
 				rule = 4
 			}
 			avail := budget()

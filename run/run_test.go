@@ -179,3 +179,40 @@ func (c *churn) OnEvent(b strategy.Book, _ *event.Event, me strategy.Account) {
 		me.Take(A, 30, 0)
 	}
 }
+
+// crossPoster remembers Y's account and, on X's event at ts 1000, posts on Y.
+type crossPoster struct {
+	y   strategy.Account
+	id  strategy.OrderID
+	now int64
+}
+
+func (c *crossPoster) OnEvent(b strategy.Book, e *event.Event, me strategy.Account) {
+	if b.Symbol() == "Y" {
+		c.y = me
+	}
+	if b.Symbol() == "X" && e.Ts == 1000 && c.y != nil {
+		c.now = c.y.Now()
+		c.id = c.y.Post(B, P-T, 100)
+	}
+}
+
+// STR-2: an action on symbol Y decided on symbol X's event is timed from that event, not from Y's last one.
+func TestSTR2_CrossSymbolClock(t *testing.T) {
+	x := []event.Event{ev(event.Add, 5, 1, 1, B, P, 100), ev(event.Add, 1000, 3, 2, B, P, 100)}
+	y := []event.Event{ev(event.Add, 10, 2, 1, B, P, 100), ev(event.Add, 1010, 4, 2, B, P-T, 100)}
+	c := &crossPoster{}
+	cfg := Config{Name: "point", Sim: overlay.Config{Latency: overlay.Latency{Order: 20}, Rules: overlay.DefaultRules()}}
+	e := NewEngine(cfg, []string{"X", "Y"}, c)
+	if err := Drive([]Source{SliceSource("X", x), SliceSource("Y", y)}, []*Engine{e}); err != nil {
+		t.Fatal(err)
+	}
+	o := e.Accts[1].Sim.Orders[c.id]
+	if c.now != 1000 || o.Decided != 1000 || o.Lands != 1020 {
+		t.Fatalf("now %d, decided %d, lands %d", c.now, o.Decided, o.Lands)
+	}
+	// it lands after Y's add at 1010, which is ahead of it in the queue
+	if o.Ahead != 100 || o.QueueArrival != 1 {
+		t.Fatalf("%+v", o)
+	}
+}

@@ -202,6 +202,27 @@ by one second and by one minute.
 - **Small samples.** Five days cannot distinguish a Sharpe of 5 from luck after thousands of tries. Search on scan
   days, then confirm once on days never read.
 
+## Similar projects
+
+Close matches found in December 2026, most similar first. None of them combines exact queue tracking from
+market-by-order data with a pessimistic, point and optimistic range and shadow orders checked against the fate of
+the real orders they follow.
+
+| project | what it is | queue position and fills of our orders | latency |
+|---|---|---|---|
+| [hftbacktest](https://github.com/nkaz001/hftbacktest) (Rust, Python) | tick-level backtester on L2 and L3 feeds | exact FIFO with L3 data ([tutorial](https://hftbacktest.readthedocs.io/en/latest/tutorials/Level-3%20Backtesting.html)); probabilistic queue models with L2; partial or no partial fills | feed and order latency apart; order latency can be interpolated from measured real latencies |
+| [ordersim](https://github.com/tradingexpert/ordersim) (C++, Python, alpha) | our orders on recorded Databento MBO, or on MBO rebuilt from L2 and trades | visible size ahead of us; conservative and optimistic fill policies | constant |
+| [NautilusTrader](https://nautilustrader.io/docs/latest/concepts/backtesting/trade-execution/) (Rust, Python) | trading platform with a backtester | displayed size at our price on arrival, reduced by trades and deletes; one print cannot fill two of our orders; probabilistic [fill models](https://nautilustrader.io/docs/latest/concepts/backtesting/fill-models/) | constant, per action type |
+| [Databento queue position example](https://databento.com/docs/examples/order-book/queue-position) (Python) | exact queue position from MBO, and an L2 estimate checked against it | a size increase or price change goes to the back | none |
+| [flox](https://flox-foundation.github.io/flox/) (C++) | trading framework with a simulated executor | fills only when trades use up the queue ahead (top of book or every level) | configurable |
+| [ABIDES](https://github.com/jpmorganchase/abides-jpmc-public) (Python) | agent-based exchange simulation, not replay | a full matching engine: other agents react to us | per message |
+| [ahtik/itch](https://github.com/ahtik/itch) (C++) | ITCH 5.0 book rebuild | no orders of ours | none |
+
+Related papers: Kaplan-Meier fill curves on AAPL with cancels as censored observations
+([arXiv:2306.05479](https://arxiv.org/abs/2306.05479)); fill probability depends on the state of the book, and
+curves estimated from real orders carry selection bias ([arXiv:2307.04863](https://arxiv.org/abs/2307.04863));
+limit order fills cluster in adverse moves ([arXiv:2407.16527](https://arxiv.org/abs/2407.16527)).
+
 ## Layout
 
 ```

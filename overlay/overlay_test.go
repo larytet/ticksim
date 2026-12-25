@@ -252,8 +252,36 @@ func TestOVL3_NewPriceAndSwitches(t *testing.T) {
 				t.Fatalf("%+v", s.Fills)
 			}
 		} else {
-			rules(t, s)
+			rules(t, s, 3) // a trade through a is certain: rule 3 even with rule 4 off
+			if s.Fills[0].Order != a || s.Fills[0].Size != 100 {
+				t.Fatalf("%+v", s.Fills)
+			}
 		}
+	}
+}
+
+// An execution printed at another price (ITCH C) fills like an E at its displayed price: rule 2 behind us, rule 3
+// through our price, whatever the printed price (the shadow tests on real days require it).
+func TestOVL_ExecPricePrint(t *testing.T) {
+	for _, c := range []event.Kind{event.Exec, event.ExecPrice} {
+		g := &seqGen{}
+		s := New(Config{Rules: DefaultRules()})
+		var id int32 = -1
+		evs := base(g)
+		postAfter(s, 3, B, P, 100, &id) // lands at 10, behind ids 1 and 2
+		evs = append(evs,
+			g.ev(event.Exec, 20, 1, B, P, 100),
+			g.ev(event.Exec, 20, 2, B, P, 100),  // nothing ahead of us now
+			g.ev(event.Add, 21, 3, B, P, 100),   // behind us
+			g.ev(c, 30, 3, B, P, 50),            // the order behind us: rule 2, whatever the printed price
+			g.ev(event.Add, 40, 4, B, P-T, 100), // a worse level
+			g.ev(c, 50, 4, B, P-T, 100),         // displayed through our price: rule 3, printed at P for C
+		)
+		if c == event.ExecPrice {
+			evs[6].Price, evs[8].Price = P+T/2, P
+		}
+		run(s, evs...)
+		rules(t, s, 2, 3)
 	}
 }
 

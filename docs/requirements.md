@@ -251,11 +251,19 @@ Recorded events are never changed. Our orders live in an overlay over the rebuil
      the rest.
   3. An execution at a worse price than ours on our side (a trade through) fills us first, up to its size.
   4. When we are alone at an inside price, a marketable order that executed at the old touch or worse fills us
-     first.
+     first. This is a trade through our price, so it is certain: with rule 4 switched off it still fills, tagged as
+     rule 3; rule 4 only names the case so that it can be counted apart.
   5. A quote that moves to or through our price without an execution is never a fill.
   6. Hidden (TRADE_HIDDEN) and cross executions never fill us. They are counted as "traded past us", and
      reported by where they printed (at our price, inside it, elsewhere; EVT-7).
   7. Partial fills are tracked, and the remainder keeps its place.
+  An execution printed at another price than the executed order's displayed one (EXEC_PRICE, ITCH C) is treated
+  like an EXEC at its displayed price (rules 1 to 3), whatever the printed price. A December 2026 review proposed
+  that a C should never fill us by rule 2, and by trade through only when the printed price is also worse than ours.
+  Both were tried and both broke the shadow tests on all four reference symbols, from 0 unexplained mismatches to
+  110 back and 23 front (rule 2), then up to 102 back (trade through). Real C rows follow the queue, and an order
+  displayed a tick away but executing at a better price (price to comply) trades with a seller who met our displayed
+  order first at that price.
   8. A hidden execution at our price while we are displayed there would have reached us first, because displayed
      orders have priority over hidden ones at the same price. It fills us, up to its size. **Off by default**,
      tagged with its own rule number and always reported apart; a run states whether it was on.
@@ -349,7 +357,9 @@ The simulator is not used for results until all of these pass (testplan, section
   outputs, and engines (variants) stepping through one merged stream in parallel. Example strategies live in
   package `strategies`; a strategy kept elsewhere registers itself the same way.
 - **STR-2** Multi-symbol runs merge the streams of several symbols of one day by `(ts, seq)`. Inventory can be
-  netted across a group of symbols.
+  netted across a group of symbols. One clock for the run: before each event, every symbol's clock moves to that
+  event's time (applying its actions due before it), so that an action on symbol Y decided on symbol X's event is
+  timed from X's event, never from Y's last one (which would be look-ahead for pair and driver rules).
 - **OUT-1** `fills`, `orders`, `summary`, `latency_curve`, `daily` as described in the README, written as parquet
   and a text summary. Every summary also shows totals restricted to fill rules 1 and 3.
 - **OUT-4 Always a range.** Every result is given three times: pessimistic (fills by rules 1 and 3 only: the price
