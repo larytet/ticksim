@@ -275,3 +275,20 @@ func TestEVT7_HiddenPassiveSide(t *testing.T) {
 		t.Error("empty book must be unknown")
 	}
 }
+
+func TestBOOK6_LevelAndAhead(t *testing.T) {
+	b := New()
+	apply(b, ev(event.Add, 1, 1, event.Bid, px, 100), ev(event.Add, 1, 2, event.Bid, px, 200), ev(event.Add, 1, 3, event.Bid, px, 300))
+	if s, n, ok := b.Level(event.Bid, px); !ok || s != 600 || n != 3 {
+		t.Fatalf("level %d %d %v", s, n, ok)
+	}
+	if n, s, ok := b.Ahead(3); !ok || n != 2 || s != 300 {
+		t.Fatalf("ahead %d %d %v", n, s, ok)
+	}
+	if n, s, _ := b.Ahead(1); n != 0 || s != 0 {
+		t.Fatalf("front %d %d", n, s)
+	}
+	if _, _, ok := b.Level(event.Ask, px); ok {
+		t.Fatal("empty level")
+	}
+}

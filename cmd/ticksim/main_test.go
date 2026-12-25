@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 )
@@ -57,5 +58,19 @@ func TestCLI_SampleAndTiming(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "events/s") {
 		t.Fatal("timing on stdout breaks determinism")
+	}
+}
+
+func TestCLI_Empirical(t *testing.T) {
+	out := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	rc := run(context.Background(), []string{"empirical", "--data", "../../testdata/sample", "--out", out, "--min-rest", "20us", "2026-01-05", "TEST"}, &stdout, &stderr)
+	if rc != 0 || !strings.Contains(stdout.String(), "empirical TEST 2026-01-05") {
+		t.Fatalf("rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	for _, f := range []string{"chains", "links", "escapes", "curves", "markouts", "escape_shares", "reactions", "hidden", "matching"} {
+		if _, err := os.Stat(out + "/TEST/2026-01-05/" + f + ".parquet"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

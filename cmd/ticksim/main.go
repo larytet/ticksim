@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/larytet/ticksim/book"
 	"github.com/larytet/ticksim/dfs"
+	"github.com/larytet/ticksim/empirical"
 	"github.com/larytet/ticksim/event"
 	"github.com/larytet/ticksim/sample"
 )
@@ -37,6 +39,7 @@ commands:
   integrity DAY SYMBOL...          rebuild the book and print the integrity report of each symbol
   integrity --ref FILE             the same for every "DAY SYMBOL..." line of FILE
   sample --out DIR DAY SYMBOL      cut a few milliseconds of a day into DIR/stream/SYMBOL/DAY.parquet
+  empirical --out DIR DAY SYMBOL... the fate of every real order: DIR/SYMBOL/DAY/*.parquet and a summary
 
 flags (before the arguments):
                      (env TICKSIM_DFS_DIR: the datafeedfs directory, default ~/datafeedfs; the next three
@@ -49,11 +52,14 @@ flags (before the arguments):
   --pull MODE        block (default), async or never: what to do with files not in the datafeedfs cache
   --ref FILE         reference days file
   -j N               symbols and days processed in parallel (default: number of CPUs)
+  --cpuprofile FILE  write a CPU profile
   --timing           integrity: also repeat read and rebuild for 2 s and print events/s on stderr
   --at TIME          sample: window start, HH:MM:SS[.fffffffff] New York time, or "start" (default: the
                      first message of the day, so the whole book is seen from empty)
   --ms N             sample: window length in milliseconds (default 5)
-  --out DIR          sample: output directory
+  --out DIR          sample, empirical: output directory
+  --min-rest LIST    empirical: late-entry times for the fill curves, e.g. 20us,100us (0 is always included)
+  --rebate X         empirical: maker rebate, dollars per share (default 0.0020)
 `
 
 // exit statuses
@@ -71,15 +77,18 @@ func main() {
 }
 
 type options struct {
-	cfg    dfs.Config
-	pull   dfs.PullMode
-	ref    string
-	timing bool
-	at     string
-	ms     float64
-	out    string
-	jobs   int
-	args   []string
+	cfg     dfs.Config
+	pull    dfs.PullMode
+	ref     string
+	timing  bool
+	at      string
+	ms      float64
+	out     string
+	minRest string
+	cpuProf string
+	rebate  float64
+	jobs    int
+	args    []string
 }
 
 func parse(name string, args []string, getenv func(string) string, stderr io.Writer) (*options, error) {
@@ -97,6 +106,9 @@ func parse(name string, args []string, getenv func(string) string, stderr io.Wri
 	fs.StringVar(&o.at, "at", "start", "")
 	fs.Float64Var(&o.ms, "ms", 5, "")
 	fs.StringVar(&o.out, "out", "", "")
+	fs.StringVar(&o.minRest, "min-rest", "", "")
+	fs.StringVar(&o.cpuProf, "cpuprofile", "", "")
+	fs.Float64Var(&o.rebate, "rebate", 0.0020, "")
 	fs.IntVar(&o.jobs, "j", runtime.NumCPU(), "")
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	if err := fs.Parse(args); err != nil {
@@ -132,6 +144,19 @@ func runEnv(ctx context.Context, args []string, getenv func(string) string, stdo
 		fmt.Fprintln(stderr, "ticksim:", err)
 		return exitUsage
 	}
+	if o.cpuProf != "" {
+		f, err := os.Create(o.cpuProf)
+		if err != nil {
+			fmt.Fprintln(stderr, "ticksim:", err)
+			return exitError
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			fmt.Fprintln(stderr, "ticksim:", err)
+			return exitError
+		}
+		defer pprof.StopCPUProfile()
+	}
 	switch cmd {
 	case "symbols":
 		err = cmdSymbols(o, stdout)
@@ -143,6 +168,8 @@ func runEnv(ctx context.Context, args []string, getenv func(string) string, stdo
 		err = cmdIntegrity(ctx, o, stdout, stderr)
 	case "sample":
 		err = cmdSample(ctx, o, stdout, stderr)
+	case "empirical":
+		err = cmdEmpirical(ctx, o, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "ticksim: unknown command %q\n%s", cmd, usage)
 		return exitUsage
@@ -424,3 +451,64 @@ var newYork = func() *time.Location {
 	}
 	return l
 }()
+
+func cmdEmpirical(ctx context.Context, o *options, stdout, stderr io.Writer) error {
+	if o.out == "" {
+		return usageError("empirical needs --out DIR")
+	}
+	var rests []int64
+	if o.minRest != "" {
+		for _, f := range strings.Split(o.minRest, ",") {
+			d, err := time.ParseDuration(strings.TrimSpace(f))
+			if err != nil {
+				return usageError(fmt.Sprintf("bad --min-rest %q: %v", f, err))
+			}
+			rests = append(rests, int64(d))
+		}
+	}
+	ks, err := keys(o)
+	if err != nil {
+		return err
+	}
+	if err := o.puller(stderr).Ensure(ctx, ks); err != nil {
+		return err
+	}
+	opt := empirical.Options{MinRests: rests, Rebate: o.rebate}
+	results := make([]*empirical.Result, len(ks))
+	dirs := make([]string, len(ks))
+	errs := make([]error, len(ks))
+	sem := make(chan struct{}, max(1, o.jobs))
+	var wg sync.WaitGroup
+	for i, k := range ks {
+		wg.Add(1)
+		go func(i int, k dfs.Key) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			tr := empirical.NewTracker()
+			// the tracker follows the orders row group by row group while later groups are decoded (PERF-5)
+			_, err := dfs.ReadStreamEach(o.cfg.StreamPath(k.Symbol, k.Day), func(part []event.Event) error {
+				for j := range part {
+					tr.Apply(&part[j])
+				}
+				return nil
+			})
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			tr.Finish()
+			results[i] = empirical.Finish(k.Symbol, k.Day, tr, opt)
+			dirs[i], errs[i] = results[i].Write(o.out)
+		}(i, k)
+	}
+	wg.Wait()
+	for i := range ks {
+		if errs[i] != nil {
+			return fmt.Errorf("%s: %w", ks[i], errs[i])
+		}
+		results[i].Summary(stdout)
+		fmt.Fprintf(stdout, "  tables: %s\n", dirs[i])
+	}
+	return nil
+}

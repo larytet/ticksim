@@ -170,7 +170,7 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
 - **EMP-9 State of an order at arrival** (the matching key of EMP-13 and of the analog model): side; position
   (alone at a new price inside the spread, alone at the touch, joining the touch, 1, 2 to 5 or 6 and more ticks
   behind it); whether it is at the midpoint; queue rank and shares ahead; spread in ticks; size; time of day
-  (pre-open, first half hour, day, last half hour, after the close); touch imbalance (own side heavy, balanced, own
+  (pre-open, first 15 minutes, day, last 15 minutes, after the close: never averaged into the day); touch imbalance (own side heavy, balanced, own
   side light); recent volatility (midpoint changes in the last second); and, when orders of several symbols are
   pooled, the symbol's hidden share of executed volume that day (15% to 45% on the days checked). Fill curves and markouts are given by
   position alone and by position crossed with each other feature, per chain and per link (EMP-1a).
@@ -199,10 +199,29 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
   that a cancel landing that much later would not have escaped, and the markout of those escaped fills at the
   standard horizons, reported next to the markout of the fills the real orders actually took. The difference is what
   latency is worth. These are replay facts, not a model.
-- **EMP-15 Matching is checked out of sample (first gate).** Orders are split in two halves with a seeded hash of
-  their id; the curves estimated on one half predict, by matched bucket, the fill probability of the other half,
-  whose outcomes are known. The predicted and observed fill shares, per bucket and horizon, are reported with the
-  binomial test of VAL-4. The analog model (OVL-9) is not built while this check fails.
+- **EMP-15 Matching is checked out of sample (first gate).** Chains are split in two halves with a seeded hash of
+  their id. Each test-half chain is matched (EMP-13) to the finest bucket whose training half holds at least 100
+  orders at risk at 1 s. Per matched bucket and horizon, the Kaplan-Meier fill probability of the training half (the
+  prediction) is compared with that of the test half of the same bucket (the outcome); a bucket passes when the
+  difference is within 1.96 times the combined Greenwood standard error. The gate passes when, at every horizon,
+  buckets holding at least 90% of the test orders pass (about 95% would by chance alone if matching were exact).
+  The table (`matching.parquet`) gives level, key, sizes, both probabilities and the error. The analog model (OVL-9)
+  is not built while this check fails. First result, AAPL 2026-12-21: 87-94% per horizon, so the gate fails narrowly.
+  The likely reasons: orders of one day are not independent (bursts from one participant land in one bucket), which
+  the Greenwood error ignores, and the coarse fallback mixes states. This is to be rechecked on prior-day windows
+  (EMP-17) before the analog model is built.
+- **EMP-17 Prior days only, rolling window.** Curves used to predict (the analog model, agents' research) are
+  estimated from prior days only, never from the day being simulated (that would be look-ahead): by default the 20
+  trading days before it, a rolling window so that drift over weeks (fees, tick size, competitors) is followed.
+  Because survival curves cannot be added up, each day is written as per-order tables (state at arrival, fate,
+  durations, escaped fill), and `ticksim curves` builds curves from the per-order tables of any window of days.
+  Where a symbol is too thin, similar symbols can be pooled (same hidden-share and spread buckets), and the pool is
+  reported. Regime days (news, earnings, index rebalance, halts) are where prior-day curves can be badly wrong;
+  days can be excluded from a window by a list.
+- **EMP-18 Is midday updating worth it (measured, not assumed).** For each day, the error in predicting that day's
+  outcomes of the prior-days curve is compared with that of a curve that also uses the same day up to the minute of
+  each order. If the same-day-so-far curve predicts clearly better, fill conditions persist within a day (a finding
+  for live quoting); if not, prior days plus state is the design. It needs several cached days (step 2b).
 - **EMP-16 For agents.** Fill curves, markouts and escaped fills are written as parquet per symbol and day under the
   output directory (`DIR/SYMBOL/DAY/*.parquet`), readable on their own before the overlay exists.
 - **EMP-13 Matching for the analog model.** For a given state, the real orders matched are those of the finest
@@ -388,7 +407,8 @@ Each step ends with all its tests passing, a commit and a push.
 |---|---|---|
 | 0 | specs, Go module, Makefile, remote test runner | C-1, ENV-1, ENV-2 |
 | 1 | datafeedfs access with cache check and pull, adapter, book rebuild, integrity report, `ticksim integrity` | DATA-*, EVT-*, BOOK-*, PERF-1, PERF-2 |
-| 2 | empirical tables of real orders (chains and links, survival fill curves, markouts, reactions, hidden bound), `ticksim empirical` | EMP-* |
+| 2 | per-order tables of real orders (chains and links, state, fate, escaped fills, markouts), per-day survival curves, reactions, hidden bound, out-of-sample matching check, `ticksim empirical` | EMP-1..16 |
+| 2b | curves from a rolling window of prior days, symbol pooling, the midday-updating comparison, `ticksim curves` | EMP-17, EMP-18 |
 | 3 | overlay with latency, queue tracking, fill rules 1, 3, 5, 6, 7, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, VAL-1..3, VAL-6, VAL-7 |
 | 4 | fill rules 2 and 4, conservation report, taking orders | OVL-4, OVL-5, OVL-7, VAL-5 |
 | 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration, analog model and ranges | STR-*, OUT-*, OVL-9, VAL-4, VAL-7, PERF-3 |

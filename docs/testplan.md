@@ -75,7 +75,9 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-M-10 | unit | Hidden prints at the midpoint and inside the spread per minute. | EMP-12 |
 | TEST-M-11 | unit | Escaped fills: a ghost after a cancel is filled when executions at its price use up the shares ahead of it, or by a trade-through; not by a quote move, nor by a hidden print; not after 100 ms; the delay buckets and markouts are exact. | EMP-14 |
 | TEST-M-12 | unit | Late entry at L: an order filled before L is not in the risk set; one cancelled before L is not counted as unfilled; the curve equals the hand computation. | EMP-10 |
-| TEST-M-13 | unit + host | Out-of-sample matching: the seeded split is stable; on the host the predicted and observed fill shares per bucket are reported with the binomial test. | EMP-15 |
+| TEST-M-13 | unit + host | Out-of-sample matching: the seeded split is stable and even; on the host the share of test orders whose bucket passes is reported per horizon with the gate verdict (reported, not asserted: the gate is a finding). | EMP-15 |
+| TEST-M-14 | unit | Prior days: `ticksim curves` for day D reads only days before D within the window, and the excluded days list; pooled curves equal the curves of the concatenated per-order tables. | EMP-17 |
+| TEST-M-15 | host | Midday updating: prior-days against prior-days plus same-day-so-far prediction error, per day (step 2b, needs several cached days). | EMP-18 |
 | TEST-M-5 | host | `ticksim empirical` on the reference days: tables are written; sanity bounds (probabilities in [0,1] and rising with the horizon, fills do not exceed executed volume). | EMP-1..7 |
 
 ## O. Overlay (steps 3 and 4)

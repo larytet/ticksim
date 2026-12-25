@@ -346,3 +346,26 @@ func (b *Book) HiddenPassiveSide(price int64) int8 {
 	}
 	return event.None
 }
+
+// Level returns the total shares and order count at one price of one side.
+func (b *Book) Level(side int8, price int64) (shares int64, orders int32, ok bool) {
+	l := b.side(side).levelAt(price)
+	if l == nil {
+		return 0, 0, false
+	}
+	return l.total, l.count, true
+}
+
+// Ahead returns the number of orders and shares ahead of a live order in its level's queue. It walks the queue
+// from the front: O(rank).
+func (b *Book) Ahead(id uint64) (orders int32, shares int64, ok bool) {
+	i, found := b.index.get(id)
+	if !found {
+		return 0, 0, false
+	}
+	for j := b.slab[i].prev; j != nilIdx; j = b.slab[j].prev {
+		orders++
+		shares += int64(b.slab[j].size)
+	}
+	return orders, shares, true
+}
