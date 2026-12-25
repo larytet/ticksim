@@ -27,65 +27,6 @@ type level struct {
 	head, tail int32
 }
 
-// bookSide keeps its levels sorted so that the best price is at the end: ascending for bids, descending for asks.
-// Activity is near the touch, so inserting or removing a level moves few elements.
-type bookSide struct {
-	sign   int64 // +1 bids, -1 asks: levels are sorted by sign*price ascending
-	levels []level
-}
-
-// find returns the index of the level with this price, or where it would go, and whether it exists.
-func (s *bookSide) find(price int64) (int, bool) {
-	key := s.sign * price
-	n := len(s.levels)
-	// fast path: the touch and the levels next to it
-	for i := n - 1; i >= 0 && i >= n-4; i-- {
-		k := s.sign * s.levels[i].price
-		if k == key {
-			return i, true
-		}
-		if k < key {
-			return i + 1, false
-		}
-	}
-	i := sort.Search(n, func(i int) bool { return s.sign*s.levels[i].price >= key })
-	return i, i < n && s.levels[i].price == price
-}
-
-func (s *bookSide) levelAt(price int64) *level {
-	i, ok := s.find(price)
-	if !ok {
-		return nil
-	}
-	return &s.levels[i]
-}
-
-func (s *bookSide) insertLevel(price int64) *level {
-	i, ok := s.find(price)
-	if ok {
-		return &s.levels[i]
-	}
-	s.levels = append(s.levels, level{})
-	copy(s.levels[i+1:], s.levels[i:])
-	s.levels[i] = level{price: price, head: nilIdx, tail: nilIdx}
-	return &s.levels[i]
-}
-
-func (s *bookSide) removeLevel(price int64) {
-	i, ok := s.find(price)
-	if ok {
-		s.levels = append(s.levels[:i], s.levels[i+1:]...)
-	}
-}
-
-func (s *bookSide) best() (price int64, size int64, ok bool) {
-	if n := len(s.levels); n > 0 {
-		l := &s.levels[n-1]
-		return l.price, l.total, true
-	}
-	return 0, 0, false
-}
-
 // Book is the displayed book of one symbol.
 type Book struct {
 	bids, asks bookSide
@@ -99,8 +40,8 @@ type Book struct {
 // New returns an empty book.
 func New() *Book {
 	b := &Book{
-		bids:  bookSide{sign: 1},
-		asks:  bookSide{sign: -1},
+		bids:  newSide(1),
+		asks:  newSide(-1),
 		index: newIDMap(1 << 16),
 	}
 	b.Report.init()
@@ -291,11 +232,10 @@ type LevelInfo struct {
 
 // Top returns up to n levels of one side, best first (BOOK-6).
 func (b *Book) Top(side int8, n int) []LevelInfo {
-	s := b.side(side)
-	out := make([]LevelInfo, 0, min(n, len(s.levels)))
-	for i := len(s.levels) - 1; i >= 0 && len(out) < n; i-- {
-		l := &s.levels[i]
-		out = append(out, LevelInfo{l.price, l.total, l.count})
+	ls := b.side(side).top(n)
+	out := make([]LevelInfo, len(ls))
+	for i, l := range ls {
+		out[i] = LevelInfo{l.price, l.total, l.count}
 	}
 	return out
 }
@@ -318,12 +258,12 @@ func (b *Book) Queue(side int8, price int64) []OrderInfo {
 func (b *Book) Orders() []OrderInfo {
 	out := make([]OrderInfo, 0, b.Live())
 	for _, s := range []*bookSide{&b.bids, &b.asks} {
-		for li := range s.levels {
-			for i := s.levels[li].head; i != nilIdx; i = b.slab[i].next {
+		s.each(func(l *level) {
+			for i := l.head; i != nilIdx; i = b.slab[i].next {
 				o := &b.slab[i]
 				out = append(out, OrderInfo{o.id, o.side, o.price, o.size, o.ts, o.seq})
 			}
-		}
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Ts != out[j].Ts {

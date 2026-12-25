@@ -379,8 +379,13 @@ cache:
 - **PERF-2** Book rebuild with the integrity report: at least 10 million events per second.
 - **PERF-3** Overlay simulation with a simple strategy: at least 5 million events per second.
   First result (AAPL 2026-12-21, a strategy following the best bid, one engine): 2.7 million events per second,
-  short of the target. Most of the time is the rebuild of the recorded book, where adding or removing a price level
-  far from the touch shifts every better level in memory; a level layout that avoids the shift is the next step.
+  short of the target. Most of the time was the rebuild of the recorded book, where adding or removing a price level
+  far from the touch shifted every better level in memory. The book now keeps each side on a price ladder: a window
+  of 65,536 price steps (about $6.55) holding the best level and its neighbours in flat slots, and a map for levels
+  worse than the window; nothing shifts, and the window moves only when the best price leaves it. Measured old and
+  new back to back on the busy shared host: rebuild of AAPL 5.5M to 7.0-7.5M events/s (+30%), synthetic book
+  7.6M to 9.5-12.3M, PERF-3 1.7M to 1.9-2.2M (+15-30%); the book's share of the PERF-3 run halved. Still short of
+  5M: what remains is spread over the order index, the overlay (growing the slice of our orders) and the strategy.
 - **PERF-4** Memory: the events of one symbol and day stay in memory (32 bytes each, so 100 M events is 3.2 GB).
   The book uses memory in proportion to the live orders, not to the events.
 - **PERF-5 Use the cores.** ticksim uses every core where the work allows it, by default `GOMAXPROCS` workers
