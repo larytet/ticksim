@@ -438,3 +438,9 @@ func (tr *Tracker) Finish() {
 	}
 	tr.Book.Finish()
 }
+
+// LinkOf returns the link of a live real order.
+func (tr *Tracker) LinkOf(id uint64) (int32, bool) {
+	r, ok := tr.ids[id]
+	return r.link, ok
+}

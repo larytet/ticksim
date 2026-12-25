@@ -95,8 +95,8 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-O-9 | unit | Cancel race: an execution before `ts + t_cancel` fills us and is counted. | OVL-6, VAL-1 |
 | TEST-O-10 | unit | Alone at a new price, and a recorded order reaching that price first takes the front. | OVL-3, VAL-1 |
 | TEST-O-11 | unit | Replace loses priority for our order too. | EVT-6, VAL-1 |
-| TEST-O-12 | unit | Rule 2 (step 4): an execution against an order behind us fills us first; the recorded order keeps the rest. | OVL-4 |
-| TEST-O-13 | unit | Rule 4 (step 4): alone inside, a marketable order at the old touch fills us first. | OVL-4 |
+| TEST-O-12 | unit | Rule 2: an execution against an order behind us fills us first; the recorded order keeps the rest. | OVL-4 |
+| TEST-O-13 | unit | Rule 4: alone inside, a marketable order at the old touch fills us first. | OVL-4 |
 | TEST-O-14 | unit | Taking orders (step 4): consume level by level, never more than displayed; recovery after the next event at that level. | OVL-5 |
 | TEST-O-16 | unit | Rule 8 (off by default): a hidden print at our price while we are displayed fills us only when switched on, tagged 8, reported apart. | OVL-4 |
 | TEST-O-17 | unit | Sweeps: a trade-through across three levels at one timestamp fills us once, not once per level; executions at different timestamps are separate sweeps. | OVL-8 |
@@ -106,12 +106,12 @@ make e2e             # the CI end-to-end test in Docker Compose
 
 | id | level | checks | covers |
 |---|---|---|---|
-| TEST-V-1 | host | Back shadow on a seeded random sample of 100,000 real orders per reference day: mismatch rate reported; target 0. | VAL-2 |
-| TEST-V-2 | host | Front shadow on the same sample: no clone fills later or smaller than its real order. | VAL-3 |
+| TEST-V-1 | host | Back shadow on a seeded 10% sample of real orders per reference day: mismatches reported, split into those explained by executions out of queue order at the clone's price and the rest; the rest must be 0. | VAL-2 |
+| TEST-V-2 | host | Front shadow on the same sample: no clone fills later or smaller than its real order, except where explained as in TEST-V-1. | VAL-3 |
 | TEST-V-3 | host | Calibration (step 5): clone fill probability and time to fill against the empirical tables, binomial test at 99%, by bucket. | VAL-4 |
 | TEST-V-4 | host | Conservation (step 4) on a full simulated day: violations equal the reported rule 2 and 4 displacement, and nothing else. | VAL-5 |
 | TEST-V-5 | sample | Determinism: run twice and compare the output files byte for byte. | VAL-6, C-3 |
-| TEST-V-7 | host | Matched estimate against queue replay by bucket (step 3): the gate for the analog model. | VAL-7 |
+| TEST-V-7 | unit + host | Matched estimate against queue replay by bucket (step 3): the gate for the analog model. The unit test runs it end to end on a synthetic day; on the host (AAPL) the verdict is reported, not asserted. | VAL-7 |
 | TEST-V-6 | sample | Shadow tests on the committed sample, so CI covers them without the host. | VAL-2, VAL-3 |
 
 ## S. Strategy and outputs (step 5)

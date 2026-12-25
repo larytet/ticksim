@@ -93,3 +93,11 @@ func TestCLI_FlagsAnywhere(t *testing.T) {
 		t.Fatalf("no command: rc=%d", rc)
 	}
 }
+
+func TestCLI_Shadow(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	rc := run(context.Background(), []string{"shadow", "2026-01-05", "TEST", "--data", "../../testdata/sample", "--fraction", "1"}, &stdout, &stderr)
+	if rc != 0 || !strings.Contains(stdout.String(), "back  (VAL-2): 0 unexplained mismatches") {
+		t.Fatalf("rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+}

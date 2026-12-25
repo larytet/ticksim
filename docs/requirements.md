@@ -288,7 +288,18 @@ The simulator is not used for results until all of these pass (testplan, section
   a print not filling.
 - **VAL-2 Back shadow.** A clone of a real order, one sequence number behind it, zero latency: filled if and only
   if executions at that price continued past the real order, and never before the real order is fully executed.
-  The target mismatch rate is zero.
+  The target mismatch rate is zero for mismatches not explained by the data (below).
+  **Executions out of queue order.** The recorded data does not always follow price-time priority: on 2026-12-21,
+  1.3% of AAPL's executions, 1.5% of SPY's and 3.4% of NVDA's hit an order with displayed orders ahead of it at its
+  price. They are concentrated after the open (09:30-09:40) and in the last ten minutes. The orders skipped arrived
+  earlier (never in the same nanosecond) and mostly execute later; a replace at the same price with fewer shares
+  keeps its place in about a third to a half of cases, but such replaces are too few to explain the rest. The cause
+  is not settled (candidate exchange rules: self-match prevention, order types with execution conditions). Each
+  such execution is counted, and a shadow mismatch is reported as explained when one happened at the clone's price
+  while the clone was live. First result (10% of real orders, the four reference symbols): 0 unexplained
+  mismatches; explained ones are 0.01-0.2% of back clones and 0.6-3.9% of front clones that should have filled.
+  The overlay keeps strict queue order: around the open and the close it can be wrong in both directions for an
+  order deep in the queue.
 - **VAL-3 Front shadow.** A clone one sequence number ahead: its first fill is no later than the real order's
   first fill, and its filled size is no smaller, up to the executed volume.
 - **VAL-4 Calibration.** Simulated fill probability and time to fill of clones, by queue rank and state, match the
@@ -301,6 +312,15 @@ The simulator is not used for results until all of these pass (testplan, section
   used where replay is impossible only to the extent that it agrees with replay where both are possible; the
   disagreement is reported. This is the second gate: it runs in step 3, as soon as the queue replay exists, and the
   analog model (OVL-9) is built only if it passes.
+  As built (`ticksim gate`): our order is a clone half a sequence number behind a sampled real order of the test
+  half (EMP-15's split; every link, the ADD and each replace), cancelled at once when that real order is cancelled
+  or replaced, otherwise left to the replay. The analog side is the Kaplan-Meier curve of the training half's links
+  in the matched bucket (EMP-13) of the real order's state. Per bucket and horizon they are compared as in EMP-15,
+  with the same 90% gate. First result, AAPL 2026-12-21, 20% of the test half's links (245,158): the gate fails,
+  79-90% per horizon. Replay is lower than the analog curves up to 1 s for new inside and touch-joining orders
+  (the clone is one place behind its real order, so it fills only after that order is fully executed), and higher
+  at 10 s and 60 s. The analog model is not built while this fails; the next things to check are the state of the
+  clone itself (one rank behind) as the matching key, and pooled prior days (EMP-17).
 - **VAL-8 Live check (outside the code).** The only ground truth for what recorded data cannot contain is a small
   number of real orders (a few hundred over a few weeks) placed on purpose and compared with the simulation of the
   same orders. ticksim can replay given order times and prices for this comparison (`run` with a list of orders).
@@ -409,7 +429,7 @@ Each step ends with all its tests passing, a commit and a push.
 | 1 | datafeedfs access with cache check and pull, adapter, book rebuild, integrity report, `ticksim integrity` | DATA-*, EVT-*, BOOK-*, PERF-1, PERF-2 |
 | 2 | per-order tables of real orders (chains and links, state, fate, escaped fills, markouts), per-day survival curves, reactions, hidden bound, out-of-sample matching check, `ticksim empirical` | EMP-1..16 |
 | 2b | curves from a rolling window of prior days, symbol pooling, the midday-updating comparison, `ticksim curves` | EMP-17, EMP-18 |
-| 3 | overlay with latency, queue tracking, fill rules 1, 3, 5, 6, 7, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, VAL-1..3, VAL-6, VAL-7 |
-| 4 | fill rules 2 and 4, conservation report, taking orders | OVL-4, OVL-5, OVL-7, VAL-5 |
+| 3 | overlay with latency, queue tracking, fill rules 1-8 (2, 4 and 8 switchable: the shadow tests need rule 2), sweeps, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, OVL-8, VAL-1..3, VAL-6, VAL-7 |
+| 4 | taking orders, conservation report, every result with and without rules 2 and 4 | OVL-5, OVL-7, VAL-5 |
 | 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration, analog model and ranges | STR-*, OUT-*, OVL-9, VAL-4, VAL-7, PERF-3 |
 | 1a | CI: `ticksim sample`, the LFS sample, Dockerfile, compose e2e test, single-core performance floor, workflow | CI-* |

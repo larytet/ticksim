@@ -469,84 +469,122 @@ const matchRef = time.Second
 
 func kmSE(p KMPoint) float64 { return (p.Hi - p.Lo) / (2 * 1.96) }
 
-// MatchCheck runs the out-of-sample matching check on chains (EMP-15). Each test order is matched to the finest
-// bucket whose training half holds at least MinAtRisk orders at risk at 1 s; per matched bucket, the training
-// curve is compared with the test curve of the same bucket.
-func (tr *Tracker) MatchCheck() []MatchRow {
+// Predictor holds the fill curves of a training set by every matching level (EMP-13).
+type Predictor struct {
+	train  []map[uint64][]KMPoint
+	ntrain []map[uint64]int
+	ref    int
+}
+
+// NewPredictor estimates the curves of the n training units: unit(i) gives the unit, its state and side, and
+// whether it is in the training set. The levels are estimated in parallel.
+func NewPredictor(n int, unit func(i int) (Unit, *State, int8, bool)) *Predictor {
 	hs := horizonsNs(FillHorizons)
-	ref := 0
+	p := &Predictor{train: make([]map[uint64][]KMPoint, len(MatchLevels)), ntrain: make([]map[uint64]int, len(MatchLevels))}
 	for i, h := range FillHorizons {
 		if h == matchRef {
-			ref = i
+			p.ref = i
 		}
 	}
-	train := make([]map[uint64][]KMPoint, len(MatchLevels))
-	ntrain := make([]map[uint64]int, len(MatchLevels))
 	var wg sync.WaitGroup
 	for li := range MatchLevels {
 		wg.Add(1)
 		go func(li int) {
 			defer wg.Done()
 			groups := map[uint64][]Unit{}
-			for i := range tr.Chains {
-				c := &tr.Chains[i]
-				if half(c.ID) == 0 {
-					k := c.State.GroupCode(MatchLevels[li], c.Side)
-					groups[k] = append(groups[k], chainUnit(c))
+			for i := 0; i < n; i++ {
+				u, st, side, ok := unit(i)
+				if ok {
+					k := st.GroupCode(MatchLevels[li], side)
+					groups[k] = append(groups[k], u)
 				}
 			}
-			m, n := map[uint64][]KMPoint{}, map[uint64]int{}
+			m, c := map[uint64][]KMPoint{}, map[uint64]int{}
 			for k, us := range groups {
-				m[k], n[k] = KaplanMeier(us, hs), len(us)
+				m[k], c[k] = KaplanMeier(us, hs), len(us)
 			}
-			train[li], ntrain[li] = m, n
+			p.train[li], p.ntrain[li] = m, c
 		}(li)
 	}
 	wg.Wait()
-	type cell struct {
-		level int
-		key   uint64
-		pos   uint8
-	}
-	test := map[cell][]Unit{}
-	for i := range tr.Chains {
-		c := &tr.Chains[i]
-		if half(c.ID) != 1 {
-			continue
+	return p
+}
+
+// Cell is a matched bucket: a matching level, the bucket's code at that level and the position of the orders.
+type Cell struct {
+	Level int
+	Code  uint64
+	Pos   uint8
+}
+
+// Match returns the finest bucket whose training set holds at least MinAtRisk orders at risk at 1 s, falling back to
+// the coarsest level (position only) when none does; ok is false when even that bucket has no training order.
+func (p *Predictor) Match(st *State, side int8) (Cell, bool) {
+	last := len(MatchLevels) - 1
+	for li := range MatchLevels {
+		k := st.GroupCode(MatchLevels[li], side)
+		if pts, ok := p.train[li][k]; ok && (pts[p.ref].AtRisk >= MinAtRisk || li == last) {
+			return Cell{li, k, st.Pos}, true
 		}
-		for li := range MatchLevels {
-			k := c.State.GroupCode(MatchLevels[li], c.Side)
-			if pts, ok := train[li][k]; ok && (pts[ref].AtRisk >= MinAtRisk || li == len(MatchLevels)-1) {
-				cl := cell{li, k, c.State.Pos}
-				test[cl] = append(test[cl], chainUnit(c))
-				break
-			}
-		}
 	}
-	cells := make([]cell, 0, len(test))
+	return Cell{}, false
+}
+
+// Compare compares, per matched bucket and horizon, the training curve (the prediction) with the Kaplan-Meier
+// curve of the test units in that bucket (the outcome).
+func (p *Predictor) Compare(test map[Cell][]Unit) []MatchRow {
+	hs := horizonsNs(FillHorizons)
+	cells := make([]Cell, 0, len(test))
 	for c := range test {
 		cells = append(cells, c)
 	}
 	sort.Slice(cells, func(i, j int) bool {
-		if cells[i].level != cells[j].level {
-			return cells[i].level < cells[j].level
+		if cells[i].Level != cells[j].Level {
+			return cells[i].Level < cells[j].Level
 		}
-		return KeyOf(MatchLevels[cells[i].level], cells[i].key) < KeyOf(MatchLevels[cells[j].level], cells[j].key)
+		return KeyOf(MatchLevels[cells[i].Level], cells[i].Code) < KeyOf(MatchLevels[cells[j].Level], cells[j].Code)
 	})
 	var rows []MatchRow
 	for _, c := range cells {
 		us := test[c]
 		obs := KaplanMeier(us, hs)
-		pred := train[c.level][c.key]
+		pred := p.train[c.Level][c.Code]
 		for hi, h := range hs {
 			se := math.Sqrt(kmSE(pred[hi])*kmSE(pred[hi]) + kmSE(obs[hi])*kmSE(obs[hi]))
 			d := math.Abs(pred[hi].Prob - obs[hi].Prob)
-			rows = append(rows, MatchRow{Level: int32(c.level), Key: KeyOf(MatchLevels[c.level], c.key), Position: posLabels[c.pos], HorizonNs: h,
-				NTrain: int64(ntrain[c.level][c.key]), NTest: int64(len(us)), Predicted: pred[hi].Prob, Observed: obs[hi].Prob,
+			rows = append(rows, MatchRow{Level: int32(c.Level), Key: KeyOf(MatchLevels[c.Level], c.Code), Position: posLabels[c.Pos], HorizonNs: h,
+				NTrain: int64(p.ntrain[c.Level][c.Code]), NTest: int64(len(us)), Predicted: pred[hi].Prob, Observed: obs[hi].Prob,
 				SE: se, Within: d <= 1.96*se+1e-12})
 		}
 	}
 	return rows
+}
+
+// Half is the seeded split of chains by the id of their first order (EMP-15): 0 trains, 1 tests.
+func Half(id uint64) int { return half(id) }
+
+// LinkUnit is the survival unit of one link: to its first fill, or censored at its end.
+func LinkUnit(l *Link) Unit { return linkUnit(l) }
+
+// MatchCheck runs the out-of-sample matching check on chains (EMP-15). Each test order is matched to the finest
+// bucket whose training half holds at least MinAtRisk orders at risk at 1 s; per matched bucket, the training
+// curve is compared with the test curve of the same bucket.
+func (tr *Tracker) MatchCheck() []MatchRow {
+	p := NewPredictor(len(tr.Chains), func(i int) (Unit, *State, int8, bool) {
+		c := &tr.Chains[i]
+		return chainUnit(c), &c.State, c.Side, half(c.ID) == 0
+	})
+	test := map[Cell][]Unit{}
+	for i := range tr.Chains {
+		c := &tr.Chains[i]
+		if half(c.ID) != 1 {
+			continue
+		}
+		if cell, ok := p.Match(&c.State, c.Side); ok {
+			test[cell] = append(test[cell], chainUnit(c))
+		}
+	}
+	return p.Compare(test)
 }
 
 // MatchSummary returns, per horizon, the share of test orders whose bucket passed, and whether the gate passes at

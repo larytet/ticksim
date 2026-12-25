@@ -24,7 +24,9 @@ import (
 	"github.com/larytet/ticksim/dfs"
 	"github.com/larytet/ticksim/empirical"
 	"github.com/larytet/ticksim/event"
+	"github.com/larytet/ticksim/overlay"
 	"github.com/larytet/ticksim/sample"
+	"github.com/larytet/ticksim/validate"
 )
 
 const version = "0.1.0"
@@ -40,6 +42,11 @@ commands:
   integrity --ref FILE             the same for every "DAY SYMBOL..." line of FILE
   sample --out DIR DAY SYMBOL      cut a few milliseconds of a day into DIR/stream/SYMBOL/DAY.parquet
   empirical --out DIR DAY SYMBOL... the fate of every real order: DIR/SYMBOL/DAY/*.parquet and a summary
+  shadow DAY SYMBOL...             clones just behind and ahead of sampled real orders must fill as the real order
+                                   says (VAL-2, VAL-3); exit 1 on any mismatch not explained by an execution
+                                   out of queue order in the recorded data
+  gate DAY SYMBOL...               replay against matched curves where a real order is in our place (VAL-7): the
+                                   gate for the analog model; the verdict is printed, exit 0 either way
 
 flags (anywhere: before or after the command and its arguments; "--" ends the flags):
                      (env TICKSIM_DFS_DIR: the datafeedfs directory, default ~/datafeedfs; the next three
@@ -58,6 +65,7 @@ flags (anywhere: before or after the command and its arguments; "--" ends the fl
                      first message of the day, so the whole book is seen from empty)
   --ms N             sample: window length in milliseconds (default 5)
   --out DIR          sample, empirical: output directory
+  --fraction X       shadow, gate: share of the real orders sampled (default 0.1)
   --min-rest LIST    empirical: late-entry times for the fill curves, e.g. 20us,100us (0 is always included)
   --rebate X         empirical: maker rebate, dollars per share (default 0.0020)
 `
@@ -87,6 +95,7 @@ type options struct {
 	minRest string
 	cpuProf string
 	rebate  float64
+	frac    float64
 	jobs    int
 	args    []string
 }
@@ -109,6 +118,7 @@ func parse(name string, args []string, getenv func(string) string, stderr io.Wri
 	fs.StringVar(&o.minRest, "min-rest", "", "")
 	fs.StringVar(&o.cpuProf, "cpuprofile", "", "")
 	fs.Float64Var(&o.rebate, "rebate", 0.0020, "")
+	fs.Float64Var(&o.frac, "fraction", 0.1, "")
 	fs.IntVar(&o.jobs, "j", runtime.NumCPU(), "")
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	// flags may come anywhere: the standard flag package stops at the first argument, so parse again after each one
@@ -188,6 +198,10 @@ func runEnv(ctx context.Context, args []string, getenv func(string) string, stdo
 		err = cmdSample(ctx, o, stdout, stderr)
 	case "empirical":
 		err = cmdEmpirical(ctx, o, stdout, stderr)
+	case "shadow":
+		err = cmdShadow(ctx, o, stdout, stderr)
+	case "gate":
+		err = cmdGate(ctx, o, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "ticksim: unknown command %q\n%s", cmd, usage)
 		return exitUsage
@@ -527,6 +541,91 @@ func cmdEmpirical(ctx context.Context, o *options, stdout, stderr io.Writer) err
 		}
 		results[i].Summary(stdout)
 		fmt.Fprintf(stdout, "  tables: %s\n", dirs[i])
+	}
+	return nil
+}
+
+func cmdShadow(ctx context.Context, o *options, stdout, stderr io.Writer) error {
+	ks, err := keys(o)
+	if err != nil {
+		return err
+	}
+	if err := o.puller(stderr).Ensure(ctx, ks); err != nil {
+		return err
+	}
+	stats := make([]overlay.ShadowStats, len(ks))
+	errs := make([]error, len(ks))
+	sem := make(chan struct{}, max(1, o.jobs))
+	var wg sync.WaitGroup
+	for i, k := range ks {
+		wg.Add(1)
+		go func(i int, k dfs.Key) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			sh := overlay.NewShadower(o.frac)
+			_, errs[i] = dfs.ReadStreamEach(o.cfg.StreamPath(k.Symbol, k.Day), func(part []event.Event) error {
+				for j := range part {
+					sh.Step(&part[j])
+				}
+				return nil
+			})
+			if errs[i] == nil {
+				stats[i] = sh.Finish()
+			}
+		}(i, k)
+	}
+	wg.Wait()
+	bad := 0
+	for i, k := range ks {
+		if errs[i] != nil {
+			return fmt.Errorf("%s: %w", k, errs[i])
+		}
+		stats[i].Write(stdout, k.String())
+		bad += stats[i].BackMismatch - stats[i].BackExplained + stats[i].FrontMismatch - stats[i].FrontExplained
+	}
+	if bad > 0 {
+		return fmt.Errorf("%d unexplained shadow mismatches", bad)
+	}
+	return nil
+}
+
+func cmdGate(ctx context.Context, o *options, stdout, stderr io.Writer) error {
+	ks, err := keys(o)
+	if err != nil {
+		return err
+	}
+	if err := o.puller(stderr).Ensure(ctx, ks); err != nil {
+		return err
+	}
+	res := make([]validate.Val7Result, len(ks))
+	errs := make([]error, len(ks))
+	sem := make(chan struct{}, max(1, o.jobs))
+	var wg sync.WaitGroup
+	for i, k := range ks {
+		wg.Add(1)
+		go func(i int, k dfs.Key) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			v := validate.NewVal7(o.frac)
+			_, errs[i] = dfs.ReadStreamEach(o.cfg.StreamPath(k.Symbol, k.Day), func(part []event.Event) error {
+				for j := range part {
+					v.Step(&part[j])
+				}
+				return nil
+			})
+			if errs[i] == nil {
+				res[i] = v.Finish()
+			}
+		}(i, k)
+	}
+	wg.Wait()
+	for i, k := range ks {
+		if errs[i] != nil {
+			return fmt.Errorf("%s: %w", k, errs[i])
+		}
+		res[i].Write(stdout, k.String())
 	}
 	return nil
 }
