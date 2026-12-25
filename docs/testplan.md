@@ -126,6 +126,17 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-S-6 | sample | Ranges: pessimistic <= point <= optimistic fills on the sample; analog draws are seeded and reproducible. | OUT-4, OVL-9 |
 | TEST-S-5 | host | `ticksim run` with the example strategy over the reference days, including the latency curve. | OUT-1, OUT-3 |
 
+## R. Market reaction (step 6)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-R-1 | unit | Triggers on a hand-written day: each kind (join, new inside price, behind, level emptied, sweep) is found once, with its state and size relative to the queue. | REACT-1 |
+| TEST-R-2 | unit | Responses per window at the trigger's price, at both touches and over the book are exact on a hand-written day; an event exactly at the window end is inside it. | REACT-2 |
+| TEST-R-3 | unit | Excess: with planted extra adds after every trigger, the excess equals the planted amount; with activity independent of the triggers (a burst before and after), the excess is zero within its interval while the raw response is not. | REACT-3 |
+| TEST-R-4 | unit | Hawkes fit on events simulated from known parameters (seeded): the branching ratios are recovered within 10%. | REACT-4 |
+| TEST-R-5 | host | Reaction tables on AAPL and A for the reference day: written, intervals reported, the out-of-sample verdict printed when prior days are cached (reported, not asserted: the gate is a finding). | REACT-5, REACT-7 |
+| TEST-R-6 | unit | Reactive variant (only if built): synthetic events are seeded and reproducible, tagged, kept out of the recorded fills, and with a zero reaction the variant equals the point variant. | REACT-6 |
+
 ## P. Performance (every step)
 
 | id | level | checks | covers |

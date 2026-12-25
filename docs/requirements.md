@@ -376,6 +376,51 @@ The simulator is not used for results until all of these pass (testplan, section
 - **OUT-3** A command-line tool: `ticksim days|symbols|pull|integrity|empirical|shadow|run`. `run` takes a
   strategy that is registered in Go code by name.
 
+## 8a. Market reaction to an order (step 6)
+
+The recording cannot react to our order: a replay shows the book as if nobody saw us. Real participants do react to
+a new order (joining it, cancelling ahead of it, stepping ahead, taking it, moving away), and activity at one price,
+or in one stock, tends to bring more activity there. This step measures that reaction on real orders, and only if it
+is material, lets the simulator apply it to our orders in the same market state.
+
+- **REACT-1 Trigger events.** Every real event of one of these kinds is a trigger: a new order joining the touch, a
+  new order forming a new price inside the spread, a new order behind the touch (1, 2 to 5, 6 and more ticks), a
+  cancel or replace that empties a level, and a taking execution (a sweep, OVL-8). Each trigger has the state of
+  EMP-9 at its time, and its size relative to the queue at its price.
+- **REACT-2 Responses.** After each trigger, within 1 ms, 10 ms, 100 ms, 1 s and 10 s: adds, cancels and executed
+  shares at the trigger's price, at the touch on each side, and over the whole book; the number of sweeps; the
+  midpoint change in ticks; the spread; and whether the trigger's own order was joined, stepped ahead of, taken or
+  left alone. The stock-level response (event rate over all levels) is reported apart from the response at the
+  trigger's price.
+- **REACT-3 Excess over matched controls (cause, not coincidence).** Orders arrive in bursts, so raw activity
+  after a trigger overstates its effect. For each trigger, controls are moments of the same symbol and day in the
+  same state bucket (EMP-9, matched as in EMP-13) with no trigger of that kind in the window before. The reaction is
+  the response after triggers minus the response after controls, with a 95% confidence interval. Raw responses are
+  reported next to it, never instead of it.
+- **REACT-4 Self-exciting model (a check on REACT-3).** A multivariate Hawkes process over the trigger and response
+  event types, with exponential kernels, fitted per symbol and day by maximum likelihood. Its branching ratios say
+  how much of the activity is reaction to earlier events. Where REACT-3 and REACT-4 disagree in sign or by more than
+  their intervals, the disagreement is reported.
+- **REACT-5 Out of sample.** As for the fill curves (EMP-15, EMP-17), reactions fitted on prior days must predict
+  the next day's responses to real triggers: per state bucket and window, within the confidence interval for at
+  least 90% of triggers. This is the gate for REACT-6.
+- **REACT-6 Reactive variant (only if REACT-5 passes and the excess is material).** A fourth variant next to the
+  range of OUT-4: when our order lands, the simulator adds synthetic events drawn, with a seeded random generator,
+  from the excess reaction in our order's state: orders joining behind or ahead of us, cancels at our price, extra
+  takers, the opposite touch moving away. Synthetic events are tagged, are never mixed with recorded ones in the
+  fills table, and the variant is reported as a model, like the analog fills (OVL-9). It replaces the rival stress
+  settings of OUT-2 where it is built. Material: an excess at our price of at least 5% of the shares ahead of a
+  typical order, or a midpoint move of at least 0.1 tick, within 1 s.
+- **REACT-7 Outputs.** `ticksim reaction DAY SYMBOL...` writes `triggers.parquet` (one row per trigger: state,
+  responses), `reaction.parquet` (excess by state bucket and window, with the interval and the control count) and
+  `hawkes.parquet`, and prints a text summary. Expected from first principles: little measurable reaction to a
+  small order joining a deep queue on a liquid name; a clear one to orders that form or empty a level, and on thin
+  names.
+- **REACT-8 Limits.** ITCH carries no participant ids (apart from the few attributed orders), so a reaction cannot
+  be split by who reacts; only the aggregate is measured. The validation of REACT-6 is out of sample prediction
+  (REACT-5) and, in the end, real orders (VAL-8): shadow tests cannot test it, because the recording never reacts to
+  clones.
+
 ## 9. Performance
 
 All figures are for one core of the test host (8 cores, 31 GB) with the data in the datafeedfs
@@ -458,7 +503,8 @@ cache:
 ## 11. Out of scope for version 1
 
 Other venues and routing; hidden and midpoint liquidity that is not visible; auctions (crosses are counted, not
-simulated); halts (not in the stream kind); the reaction of other participants beyond the stress settings. The
+simulated); halts (not in the stream kind); the reaction of other participants beyond the stress settings, until
+step 6 measures it (section 8a). The
 README's "Known limits" section describes how to bound each of these.
 
 ## 12. Build steps
@@ -474,4 +520,5 @@ Each step ends with all its tests passing, a commit and a push.
 | 3 | overlay with latency, queue tracking, fill rules 1-8 (2, 4 and 8 switchable: the shadow tests need rule 2), sweeps, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, OVL-8, VAL-1..3, VAL-6, VAL-7 |
 | 4 | taking orders, conservation report, every result with and without rules 2 and 4 (`Pair`) | OVL-5, OVL-7, VAL-5 |
 | 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration, analog model and ranges | STR-*, OUT-*, OVL-9, VAL-4, VAL-7, PERF-3 |
+| 6 | market reaction: trigger events, responses, excess over matched controls, Hawkes check, out-of-sample gate, `ticksim reaction`; then, only if the gate passes and the excess is material, the reactive variant | REACT-* |
 | 1a | CI: `ticksim sample`, the LFS sample, Dockerfile, compose e2e test, single-core performance floor, workflow | CI-* |
