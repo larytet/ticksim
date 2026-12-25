@@ -32,6 +32,9 @@ type Config struct {
 	// Independent: each of our orders is filled as if it were our only order (every execution may fill each of
 	// them). Used by the shadow tests, where each clone is a separate experiment.
 	Independent bool
+	// RecoverAfter: shares our taking orders consumed stay hidden from us until the next recorded event at that
+	// level (0, the default rule of OVL-5) or, when positive, for that many ns.
+	RecoverAfter int64
 }
 
 // Key orders arrivals in the queue: recorded orders have (ts, 2*seq); our orders land behind every recorded event
@@ -76,6 +79,8 @@ type Order struct {
 	Key     Key
 	Status  Status
 	Reason  string // why it was rejected
+	Taker   bool   // a taking order (immediate or cancel), see Take
+	Limit   int64  // its worst price, 0 for none
 
 	Rem, Filled  int32
 	QueueArrival int32 // recorded orders ahead of us at our arrival
@@ -104,8 +109,10 @@ type Fill struct {
 	Price           int64
 	Size            int32
 	Rule            uint8
-	Sweep           int32
+	Sweep           int32 // -1 for taking fills
 	AfterCancelSent bool
+	EventSize       int32 // shares of the recorded execution that filled us (0 for taking fills)
+	Taker           bool  // rule 0: our taking order took displayed size
 }
 
 // Sweep is a group of consecutive executions at one timestamp on one passive side: taken to be one incoming order
@@ -205,11 +212,18 @@ type Sim struct {
 	waiting  map[pkey][]int32 // posts not landed yet, for the arrival cost
 	now      int64
 	crossCum int64
+	evSize   int32
+	consumed map[pkey]taken // displayed shares our taking orders consumed (OVL-5)
+}
+
+type taken struct {
+	shares int64
+	at     int64
 }
 
 // New returns a simulation over an empty book.
 func New(cfg Config) *Sim {
-	s := &Sim{Cfg: cfg, Book: book.New(), waiting: map[pkey][]int32{}}
+	s := &Sim{Cfg: cfg, Book: book.New(), waiting: map[pkey][]int32{}, consumed: map[pkey]taken{}}
 	s.sides[0] = sideLevels{sign: 1, byPrice: map[int64]*lvl{}}
 	s.sides[1] = sideLevels{sign: -1, byPrice: map[int64]*lvl{}}
 	return s
@@ -245,6 +259,70 @@ func (s *Sim) Post(side int8, price int64, size int32) int32 {
 	s.waiting[k] = append(s.waiting[k], id)
 	s.schedule(lands, actLand, id, -1)
 	return id
+}
+
+// Take sends a taking order now (immediate or cancel, OVL-5): it lands at Now()+Decide+Order and takes displayed
+// size on the other side, best price first, never more than is displayed and never at a price worse than limit
+// (0: no limit). What it cannot take at once is cancelled. Our own resting orders are not taken.
+func (s *Sim) Take(side int8, size int32, limit int64) int32 {
+	lands := s.now + s.Cfg.Latency.Decide + s.Cfg.Latency.Order
+	id := s.newOrder(side, limit, size, s.now, lands)
+	o := &s.Orders[id]
+	o.Taker, o.Limit = true, limit
+	s.schedule(lands, actLand, id, -1)
+	return id
+}
+
+// Available returns the displayed shares at one level that our taking orders can still take.
+func (s *Sim) Available(side int8, price int64) int64 {
+	shares, _, _ := s.Book.Level(side, price)
+	if t, ok := s.consumed[pkey{side, price}]; ok {
+		if s.Cfg.RecoverAfter > 0 && s.now-t.at >= s.Cfg.RecoverAfter {
+			delete(s.consumed, pkey{side, price})
+		} else {
+			shares -= t.shares
+		}
+	}
+	return max(0, shares)
+}
+
+func (s *Sim) take(o *Order) {
+	opp := -o.Side
+	sl := s.side(o.Side)
+	for _, lv := range s.Book.Top(opp, math.MaxInt32) {
+		if o.Rem == 0 || o.Limit != 0 && sl.better(lv.Price, o.Limit) { // for us, a price better than our limit is worse
+			break
+		}
+		f := min(s.Available(opp, lv.Price), int64(o.Rem))
+		if f <= 0 {
+			continue
+		}
+		k := pkey{opp, lv.Price}
+		t := s.consumed[k]
+		t.shares += f
+		t.at = s.now
+		s.consumed[k] = t
+		sz := int32(f)
+		o.Rem -= sz
+		o.Filled += sz
+		if o.FirstFill < 0 {
+			o.FirstFill = s.now
+		}
+		s.Fills = append(s.Fills, Fill{Order: o.ID, Ts: s.now, Price: lv.Price, Size: sz, Rule: 0, Sweep: -1, Taker: true})
+	}
+	o.End = s.now
+	if o.Rem == 0 {
+		o.Status = Filled
+	} else {
+		o.Status = Cancelled
+	}
+}
+
+// recover: a recorded event at a level makes the shares we took there visible again (OVL-5, default rule).
+func (s *Sim) recover(side int8, price int64) {
+	if s.Cfg.RecoverAfter == 0 && len(s.consumed) > 0 {
+		delete(s.consumed, pkey{side, price})
+	}
 }
 
 // Cancel sends a cancel now: it takes effect at Now()+Decide+Cancel (OVL-1, OVL-6).
@@ -307,6 +385,10 @@ func (s *Sim) land(id int32) {
 	if o.Status != Pending {
 		return
 	}
+	if o.Taker {
+		s.take(o)
+		return
+	}
 	var opp int64
 	var oppOK bool
 	if o.Side == event.Bid {
@@ -316,7 +398,7 @@ func (s *Sim) land(id int32) {
 	}
 	sl := s.side(o.Side)
 	if oppOK && !sl.better(opp, o.Price) && o.Key.Seq2 == math.MaxUint64 {
-		o.Status, o.Reason, o.End = Rejected, "marketable: taking orders come in step 4 (OVL-5)", o.Lands
+		o.Status, o.Reason, o.End = Rejected, "marketable: send a taking order (Take) instead", o.Lands
 		return
 	}
 	for _, r := range s.Book.Queue(o.Side, o.Price) {
@@ -465,7 +547,7 @@ func (s *Sim) fill(o *Order, ev *event.Event, n int64, rule uint8, sw int32) {
 	if after {
 		o.FilledAfterCancelSent += sz
 	}
-	s.Fills = append(s.Fills, Fill{Order: o.ID, Ts: ev.Ts, Seq: ev.Seq, Price: o.Price, Size: sz, Rule: rule, Sweep: sw, AfterCancelSent: after})
+	s.Fills = append(s.Fills, Fill{Order: o.ID, Ts: ev.Ts, Seq: ev.Seq, Price: o.Price, Size: sz, Rule: rule, Sweep: sw, AfterCancelSent: after, EventSize: s.evSize})
 	if o.Rem == 0 {
 		s.close(o, Filled, ev.Ts)
 	}
@@ -475,11 +557,16 @@ func (s *Sim) fill(o *Order, ev *event.Event, n int64, rule uint8, sw int32) {
 func (s *Sim) watch(ev *event.Event) {
 	switch ev.Kind {
 	case event.Add:
+		s.recover(ev.Side, ev.Price)
 		s.arrival(ev.Side, ev.Price, int64(ev.Size), 0)
 	case event.Cancel, event.Reduce, event.Replace:
 		info, ok := s.Book.Lookup(ev.OrderID)
 		if !ok {
 			return
+		}
+		s.recover(info.Side, info.Price)
+		if ev.Kind == event.Replace {
+			s.recover(info.Side, ev.Price)
 		}
 		n := int64(info.Size)
 		if ev.Kind == event.Reduce && int64(ev.Size) < n {
@@ -498,9 +585,12 @@ func (s *Sim) watch(ev *event.Event) {
 		if n > int64(info.Size) {
 			n = int64(info.Size)
 		}
+		s.recover(info.Side, info.Price)
+		s.evSize = int32(n)
 		s.arrival(info.Side, info.Price, 0, n)
 		s.exec(ev, &info, n)
 	case event.TradeHidden:
+		s.evSize = ev.Size
 		s.hidden(ev)
 	case event.Cross:
 		s.crossCum += int64(ev.Size)

@@ -274,6 +274,12 @@ Recorded events are never changed. Our orders live in an overlay over the rebuil
 - **OVL-5 Taking orders.** Our marketable order consumes displayed size at its arrival, level by level, never more
   than is displayed. The consumed size is hidden from the overlay book until the next recorded event at that
   level (default recovery rule; other rules are configurable).
+  As built: `Take(side, size, limit)` is immediate or cancel: it lands with the order latency, takes displayed size
+  best price first, never beyond `limit` (0: none), and what it cannot take at once is cancelled. Taking fills are
+  tagged rule 0. Recovery: at the next recorded event at that level (default), or after a fixed time
+  (`RecoverAfter`). A `Post` at a marketable price is rejected: a strategy takes with `Take`. Our own resting
+  orders are never taken, and shares we took are not subtracted from the queue ahead of our resting orders on that
+  side (a known simplification).
 - **OVL-6 Cancel race.** A cancel takes effect at `ts + t_cancel`. An execution that reaches us earlier fills us.
   "Cancel sent, filled anyway" is counted.
 - **OVL-7 Rules 2 and 4 can be switched off.** Both are on by default, and every result is reported with and
@@ -306,6 +312,11 @@ The simulator is not used for results until all of these pass (testplan, section
   empirical tables within sampling error (two-sided binomial test, 99%).
 - **VAL-5 Conservation.** Our fills plus recorded fills never exceed the recorded executed volume at that price and
   time, except under rules 2 and 4. For those, the displaced amount is reported.
+  As built: each share of a recorded execution fills our orders at most once (checked per execution), and the shares
+  our passive fills took from recorded orders are reported by rule. Rule 3 displaces too: the price traded through
+  ours went to recorded orders at worse prices, which would have come after us. First result (probe strategy on AAPL
+  2026-12-21: 1,652 orders, 694 of them taking): 0 violations in 1,045 executions; displaced 11,140 shares by rule 2,
+  13,899 by rule 3, 341 by rule 4. With rules 2 and 4 off, 19,197 shares fill by rule 3 (orders rest longer).
 - **VAL-6 Determinism.** Two runs give byte-identical output files (with the same seed for analog draws).
 - **VAL-7 Analog against replay.** On orders where a real order is in our place, the analog model (OVL-9) is run as
   well as the queue replay, and their fill probabilities and times are compared by bucket. The analog model is
@@ -430,6 +441,6 @@ Each step ends with all its tests passing, a commit and a push.
 | 2 | per-order tables of real orders (chains and links, state, fate, escaped fills, markouts), per-day survival curves, reactions, hidden bound, out-of-sample matching check, `ticksim empirical` | EMP-1..16 |
 | 2b | curves from a rolling window of prior days, symbol pooling, the midday-updating comparison, `ticksim curves` | EMP-17, EMP-18 |
 | 3 | overlay with latency, queue tracking, fill rules 1-8 (2, 4 and 8 switchable: the shadow tests need rule 2), sweeps, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, OVL-8, VAL-1..3, VAL-6, VAL-7 |
-| 4 | taking orders, conservation report, every result with and without rules 2 and 4 | OVL-5, OVL-7, VAL-5 |
+| 4 | taking orders, conservation report, every result with and without rules 2 and 4 (`Pair`) | OVL-5, OVL-7, VAL-5 |
 | 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration, analog model and ranges | STR-*, OUT-*, OVL-9, VAL-4, VAL-7, PERF-3 |
 | 1a | CI: `ticksim sample`, the LFS sample, Dockerfile, compose e2e test, single-core performance floor, workflow | CI-* |

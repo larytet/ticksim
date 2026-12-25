@@ -67,3 +67,84 @@ func TestHost_VAL2_VAL3_Shadow(t *testing.T) {
 		})
 	}
 }
+
+// TEST-V-4: conservation on a full simulated day. A probe strategy joins the best bid or ask every 1000th ADD with
+// 100 shares, cancels each order 2 s later, and sends a 100-share taking order every 5000th event; both rule
+// settings run (OVL-7). No recorded execution may fill our orders more than once.
+func TestHost_VAL5_Conservation(t *testing.T) {
+	cfg, keys := cachedKeys(t)
+	var k dfs.Key
+	for _, x := range keys {
+		if x.Symbol == "AAPL" {
+			k = x
+		}
+	}
+	if k.Symbol == "" {
+		t.Skip("AAPL reference day not cached")
+	}
+	type due struct {
+		at int64
+		id int32
+	}
+	probe := func() func(*Sim, *event.Event) {
+		var adds, n int
+		var cancels []due
+		return func(s *Sim, ev *event.Event) {
+			n++
+			for len(cancels) > 0 && cancels[0].at <= ev.Ts {
+				s.Cancel(cancels[0].id)
+				cancels = cancels[1:]
+			}
+			if ev.Kind == event.Add {
+				adds++
+				if adds%1000 == 0 {
+					var px int64
+					var ok bool
+					if adds%2000 == 0 {
+						px, _, ok = s.Book.BestBid()
+					} else {
+						px, _, ok = s.Book.BestAsk()
+					}
+					if ok {
+						side := event.Bid
+						if adds%2000 != 0 {
+							side = event.Ask
+						}
+						cancels = append(cancels, due{ev.Ts + 2e9, s.Post(side, px, 100)})
+					}
+				}
+			}
+			if n%5000 == 0 {
+				side := event.Bid
+				if n%10000 == 0 {
+					side = event.Ask
+				}
+				s.Take(side, 100, 0)
+			}
+		}
+	}
+	p := &Pair{}
+	lat := Latency{Decide: 2000, Order: 20000, Cancel: 20000}
+	*p = *NewPair(Config{Latency: lat, Rules: DefaultRules()}, nil)
+	p.With.OnEvent, p.Without.OnEvent = probe(), probe()
+	if _, err := dfs.ReadStreamEach(cfg.StreamPath(k.Symbol, k.Day), func(part []event.Event) error {
+		for i := range part {
+			p.Step(&part[i])
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.Finish()
+	var b strings.Builder
+	p.Write(&b, k.String())
+	t.Log(b.String())
+	for _, s := range []*Sim{p.With, p.Without} {
+		if c := s.Conservation(); c.Violations != 0 {
+			t.Errorf("%d executions filled our orders more than once", c.Violations)
+		}
+	}
+	if c := p.Without.Conservation(); c.Displaced[2] != 0 || c.Displaced[4] != 0 {
+		t.Errorf("rules 2 and 4 off, still displaced: %+v", c)
+	}
+}

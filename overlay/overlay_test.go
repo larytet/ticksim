@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/larytet/ticksim/event"
@@ -312,5 +313,120 @@ func TestOVL_SharedBudget(t *testing.T) {
 		if !ind && (fa != 60 || fb != 40) || ind && (fa != 60 || fb != 60) {
 			t.Fatalf("independent=%v: %d %d", ind, fa, fb)
 		}
+	}
+}
+
+// TEST-O-14: taking orders consume displayed size level by level, never more than displayed, up to a limit; what
+// they took is hidden until the next recorded event at that level.
+func TestOVL5_Taking(t *testing.T) {
+	g := &seqGen{}
+	s := New(Config{Latency: Latency{Order: 5}, Rules: DefaultRules()})
+	var a, b, c int32 = -1, -1, -1
+	evs := []event.Event{
+		g.ev(event.Add, 10, 1, B, P, 100),
+		g.ev(event.Add, 10, 2, A, P+T, 100),
+		g.ev(event.Add, 10, 3, A, P+2*T, 50),
+		g.ev(event.Add, 10, 4, A, P+3*T, 500),
+	}
+	s.OnEvent = func(s *Sim, ev *event.Event) {
+		if ev.Seq == 4 {
+			a = s.Take(B, 200, P+2*T) // 100 at P+T, 50 at P+2*T; the limit stops it there
+			b = s.Take(B, 120, 0)     // same time, after a: the first two levels are gone, 120 at P+3*T
+		}
+	}
+	run(s, evs...)
+	s.OnEvent = nil
+	run(s, g.ev(event.Add, 20, 9, B, P-T, 100)) // lands both at 15
+	oa, ob := s.Orders[a], s.Orders[b]
+	if oa.Filled != 150 || oa.Status != Cancelled || ob.Filled != 120 || ob.Status != Filled {
+		t.Fatalf("%+v\n%+v", oa, ob)
+	}
+	if len(s.Fills) != 3 || s.Fills[0].Price != P+T || s.Fills[1].Price != P+2*T || s.Fills[2].Price != P+3*T || !s.Fills[2].Taker {
+		t.Fatalf("%+v", s.Fills)
+	}
+	if got := s.Available(A, P+3*T); got != 380 {
+		t.Fatalf("available %d", got)
+	}
+	run(s, g.ev(event.Reduce, 21, 4, A, P+3*T, 10)) // the next event at that level: what we took is visible again
+	if got := s.Available(A, P+3*T); got != 490 {
+		t.Fatalf("available after recovery %d", got)
+	}
+	s.OnEvent = func(s *Sim, ev *event.Event) {
+		if ev.Seq == g.n {
+			c = s.Take(B, 1000, 0)
+		}
+	}
+	run(s, g.ev(event.Add, 30, 10, B, P-T, 100))
+	s.OnEvent = nil
+	run(s, g.ev(event.Add, 40, 11, B, P-2*T, 100))
+	if oc := s.Orders[c]; oc.Filled != 490 || oc.Status != Cancelled { // P+T and P+2*T stay hidden: no event there since
+		t.Fatalf("%+v", oc)
+	}
+}
+
+// Recovery after a time instead of the next event.
+func TestOVL5_RecoverAfter(t *testing.T) {
+	g := &seqGen{}
+	s := New(Config{Rules: DefaultRules(), RecoverAfter: 100})
+	s.OnEvent = func(s *Sim, ev *event.Event) {
+		if ev.Seq == 2 {
+			s.Take(B, 60, 0) // lands at 20, after every event at 20
+		}
+	}
+	run(s, g.ev(event.Add, 10, 2, A, P+T, 100), g.ev(event.Add, 20, 3, B, P, 100))
+	s.OnEvent = nil
+	run(s, g.ev(event.Add, 21, 6, B, P-T, 1))
+	if got := s.Available(A, P+T); got != 40 {
+		t.Fatal(got)
+	}
+	run(s, g.ev(event.Add, 50, 4, A, P+T, 1)) // an event at the level does not recover it with this rule
+	if got := s.Available(A, P+T); got != 41 {
+		t.Fatal(got)
+	}
+	run(s, g.ev(event.Add, 200, 5, B, P, 1))
+	if got := s.Available(A, P+T); got != 101 {
+		t.Fatal(got)
+	}
+}
+
+// TEST-V-4 (unit) and TEST-O-15: conservation and the paired run with rules 2 and 4 off.
+func TestVAL5_ConservationAndPair(t *testing.T) {
+	g := &seqGen{}
+	evs := []event.Event{
+		g.ev(event.Add, 10, 1, B, P, 100),
+		g.ev(event.Add, 10, 9, A, P+T, 100),
+		g.ev(event.Add, 12, 2, B, P, 100),
+		g.ev(event.Exec, 20, 1, B, P, 100), // ours at P+50 is new inside: rule 4, 60 shares
+		g.ev(event.Exec, 21, 2, B, P, 30),  // the rest of ours: rule 4, 40; ours at P: rule 2 (order 2 is behind it)
+		g.ev(event.Add, 22, 3, B, P-T, 100),
+		g.ev(event.Exec, 30, 2, B, P, 70),    // rule 2 again for ours at P
+		g.ev(event.Exec, 30, 3, B, P-T, 100), // through P: rule 3
+	}
+	strategy := func(s *Sim, ev *event.Event) {
+		if ev.Seq == 2 {
+			s.Post(B, P+50, 100)
+			s.Post(B, P, 150)
+		}
+	}
+	p := NewPair(Config{Rules: DefaultRules()}, strategy)
+	for i := range evs {
+		p.Step(&evs[i])
+	}
+	p.Finish()
+	c := p.With.Conservation()
+	if c.Violations != 0 || c.Displaced[4] != 100 || c.Displaced[2] != 100 || c.Displaced[3] != 50 {
+		t.Fatalf("%+v\n%+v", c, p.With.Fills)
+	}
+	a, b := p.With.Summary(), p.Without.Summary()
+	if b.Shares[2] != 0 || b.Shares[4] != 0 || b.Shares[3] == 0 {
+		t.Fatalf("without: %+v", b)
+	}
+	if a.Shares[1] != b.Shares[1] {
+		t.Fatal("rule 1 changed")
+	}
+	var buf strings.Builder
+	p.Write(&buf, "X")
+	if !strings.Contains(buf.String(), "conservation (VAL-5): 0 of") {
+		t.Fatal(buf.String())
 	}
 }

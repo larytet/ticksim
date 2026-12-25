@@ -292,7 +292,7 @@ type LevelInfo struct {
 // Top returns up to n levels of one side, best first (BOOK-6).
 func (b *Book) Top(side int8, n int) []LevelInfo {
 	s := b.side(side)
-	out := make([]LevelInfo, 0, n)
+	out := make([]LevelInfo, 0, min(n, len(s.levels)))
 	for i := len(s.levels) - 1; i >= 0 && len(out) < n; i-- {
 		l := &s.levels[i]
 		out = append(out, LevelInfo{l.price, l.total, l.count})
