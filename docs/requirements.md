@@ -158,6 +158,57 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
 - **EMP-6** Arrival race: after a new price level forms, shares that join it within 5, 10, 20, 50, 100 µs and 1 ms.
 - **EMP-7** Output as parquet (one table per kind) plus a short text summary. The tables are the reference for
   calibration (VAL-4).
+- **EMP-8 Fill curves are survival estimates.** Most real orders are cancelled before they could be filled. A cancel
+  (or a replace, for a link; or the end of the day) does not mean "not filled": it stops the clock. Time to first
+  fill is estimated with the Kaplan-Meier estimator, a cancel being a censored observation, and the fill
+  probability within each horizon is `1 - S(h)` with a 95% confidence interval (Greenwood). The naive share of
+  orders filled within the horizon is given next to it, never instead of it. Estimates rest on the number of orders
+  still at risk at the horizon, which is reported. Censoring by a cancel is only unbiased if cancelling is unrelated
+  to what happens next; for fast makers it is the opposite (they cancel because a bad fill is coming), so these
+  curves are complemented by the escaped fills of EMP-14 and are never used alone for an order slower than the
+  real ones.
+- **EMP-9 State of an order at arrival** (the matching key of EMP-13 and of the analog model): side; position
+  (alone at a new price inside the spread, alone at the touch, joining the touch, 1, 2 to 5 or 6 and more ticks
+  behind it); whether it is at the midpoint; queue rank and shares ahead; spread in ticks; size; time of day
+  (pre-open, first half hour, day, last half hour, after the close); touch imbalance (own side heavy, balanced, own
+  side light); recent volatility (midpoint changes in the last second); and, when orders of several symbols are
+  pooled, the symbol's hidden share of executed volume that day (15% to 45% on the days checked). Fill curves and markouts are given by
+  position alone and by position crossed with each other feature, per chain and per link (EMP-1a).
+- **EMP-10 Fast participants' cancels (selection bias).** Real orders that improve the spread mostly belong to fast
+  participants who cancel when the market turns; their fills are less adverse than those of a slower order. Every
+  curve can be computed for orders still resting after a minimum time `L` (`--min-rest`, typically our cancel
+  latency), as **late entry**, not as a filter: every order joins the risk set at `L` if it is still resting then,
+  and the curve gives the probability of a fill by `L + h` given that it was. Orders that ended before `L` are not
+  thrown away: a fill before `L` is reported as such, and a cancel before `L` contributes its escaped fill
+  (EMP-14) for a slower order. Markouts are reported by how long the order had rested before its fill.
+- **EMP-11 Reaction to new inside orders.** After a real order forms a new price inside the spread: shares that join
+  behind it (EMP-6), time until another order steps ahead of it (a better price on its side), and time until the
+  opposite touch changes, within 5, 10, 20, 50, 100 microseconds and 1 ms. Our order is matched to real orders
+  that met these reactions, so the reactions come with the match.
+- **EMP-12 Hidden midpoint bound.** Hidden orders cannot be followed: only their executions are seen. Per symbol and
+  day: hidden prints and shares at the midpoint and elsewhere inside the spread, per minute of regular hours. A
+  midpoint order at the front of the hidden queue could be filled at most at this rate: an upper bound, never a
+  fill model.
+- **EMP-14 Escaped fills (what a cancel avoided).** After a real order is cancelled (or replaced away), its place is
+  followed for up to 100 ms as a ghost: same side and price, with the shares that were ahead of it at the cancel.
+  The ghost would have been filled when executions at its price on its side have used up the shares that were ahead
+  of it, or when an execution on its side trades through its price; a quote that moves through it without an
+  execution never fills it (rule 5), and hidden prints do not count (rule 6). Orders ahead that cancel after the
+  ghost was created are not subtracted, so the escaped fills are, if anything, late and few: a conservative count.
+  For cancel delays of 5, 10, 20, 50, 100 microseconds, 1, 10 and 100 ms, by position (EMP-9): the share of cancels
+  that a cancel landing that much later would not have escaped, and the markout of those escaped fills at the
+  standard horizons, reported next to the markout of the fills the real orders actually took. The difference is what
+  latency is worth. These are replay facts, not a model.
+- **EMP-15 Matching is checked out of sample (first gate).** Orders are split in two halves with a seeded hash of
+  their id; the curves estimated on one half predict, by matched bucket, the fill probability of the other half,
+  whose outcomes are known. The predicted and observed fill shares, per bucket and horizon, are reported with the
+  binomial test of VAL-4. The analog model (OVL-9) is not built while this check fails.
+- **EMP-16 For agents.** Fill curves, markouts and escaped fills are written as parquet per symbol and day under the
+  output directory (`DIR/SYMBOL/DAY/*.parquet`), readable on their own before the overlay exists.
+- **EMP-13 Matching for the analog model.** For a given state, the real orders matched are those of the finest
+  bucket of EMP-9 that holds at least a minimum number of orders still at risk at the horizon (default 100); with
+  fewer, the match falls back to a coarser bucket (dropping volatility, then imbalance, then time of day, size and
+  spread), and the bucket used is reported with every estimate.
 
 ## 6. The overlay: our orders
 
@@ -189,6 +240,13 @@ Recorded events are never changed. Our orders live in an overlay over the rebuil
   8. A hidden execution at our price while we are displayed there would have reached us first, because displayed
      orders have priority over hidden ones at the same price. It fills us, up to its size. **Off by default**,
      tagged with its own rule number and always reported apart; a run states whether it was on.
+- **OVL-9 Analog fill model, where there is no real order to follow.** When our order is alone at a new price, or is
+  a hidden midpoint order, no recorded order is in our place and the queue replay cannot decide. The analog model
+  takes the fill hazard of the real orders matched to our order's state (EMP-13, with EMP-10 at our cancel
+  latency) and gives our order a fill probability curve over time, with its confidence band, instead of a yes or
+  no. A run draws fills from these curves with a seeded random generator, many times (`--draws`, default 1000),
+  and reports the distribution of the result. Each analog fill is tagged as such and reported apart. For hidden
+  midpoint orders the curve is the EMP-12 upper bound and is labelled so.
 - **OVL-8 Sweeps.** Fill rules 2, 3, 4 and 8 need the incoming (aggressor) order, which the feed does not give:
   there is no match number. Consecutive executions (EXEC, EXEC_PRICE, TRADE_HIDDEN) with the same timestamp, on the
   same passive side where it is known, are grouped into one **sweep**, taken to be one incoming order. Each share of
@@ -218,7 +276,15 @@ The simulator is not used for results until all of these pass (testplan, section
   empirical tables within sampling error (two-sided binomial test, 99%).
 - **VAL-5 Conservation.** Our fills plus recorded fills never exceed the recorded executed volume at that price and
   time, except under rules 2 and 4. For those, the displaced amount is reported.
-- **VAL-6 Determinism.** Two runs give byte-identical output files.
+- **VAL-6 Determinism.** Two runs give byte-identical output files (with the same seed for analog draws).
+- **VAL-7 Analog against replay.** On orders where a real order is in our place, the analog model (OVL-9) is run as
+  well as the queue replay, and their fill probabilities and times are compared by bucket. The analog model is
+  used where replay is impossible only to the extent that it agrees with replay where both are possible; the
+  disagreement is reported. This is the second gate: it runs in step 3, as soon as the queue replay exists, and the
+  analog model (OVL-9) is built only if it passes.
+- **VAL-8 Live check (outside the code).** The only ground truth for what recorded data cannot contain is a small
+  number of real orders (a few hundred over a few weeks) placed on purpose and compared with the simulation of the
+  same orders. ticksim can replay given order times and prices for this comparison (`run` with a list of orders).
 
 ## 8. Strategy interface and outputs
 
@@ -230,6 +296,10 @@ The simulator is not used for results until all of these pass (testplan, section
   netted across a group of symbols.
 - **OUT-1** `fills`, `orders`, `summary`, `latency_curve`, `daily` as described in the README, written as parquet
   and a text summary. Every summary also shows totals restricted to fill rules 1 and 3.
+- **OUT-4 Always a range.** Every result is given three times: pessimistic (fills by rules 1 and 3 only: the price
+  traded through ours), point (all switched-on rules, with the analog model where replay cannot decide) and
+  optimistic (any touch of our price fills us). A strategy that wins only in the optimistic case is reported as
+  such. The analog results are a distribution (OVL-9).
 - **OUT-2** Stress flags: fees doubled, rebate zero, queue ahead doubled, rule 3 fills only, a rival behind us
   after a delay, a rival taking our place a share of the time, signals shifted by 1 s and 1 min.
 - **OUT-3** A command-line tool: `ticksim days|symbols|pull|integrity|empirical|shadow|run`. `run` takes a
@@ -318,8 +388,8 @@ Each step ends with all its tests passing, a commit and a push.
 |---|---|---|
 | 0 | specs, Go module, Makefile, remote test runner | C-1, ENV-1, ENV-2 |
 | 1 | datafeedfs access with cache check and pull, adapter, book rebuild, integrity report, `ticksim integrity` | DATA-*, EVT-*, BOOK-*, PERF-1, PERF-2 |
-| 2 | empirical tables, `ticksim empirical` | EMP-* |
-| 3 | overlay with latency, queue tracking, fill rules 1, 3, 5, 6, 7, cancel race; unit and shadow tests | OVL-1..4, OVL-6, VAL-1..3, VAL-6 |
+| 2 | empirical tables of real orders (chains and links, survival fill curves, markouts, reactions, hidden bound), `ticksim empirical` | EMP-* |
+| 3 | overlay with latency, queue tracking, fill rules 1, 3, 5, 6, 7, cancel race; unit and shadow tests; matched estimate against replay (the gate for the analog model) | OVL-1..4, OVL-6, VAL-1..3, VAL-6, VAL-7 |
 | 4 | fill rules 2 and 4, conservation report, taking orders | OVL-4, OVL-5, OVL-7, VAL-5 |
-| 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration | STR-*, OUT-*, VAL-4, PERF-3 |
+| 5 | strategy interface, multi-symbol merge, reports, stress settings, calibration, analog model and ranges | STR-*, OUT-*, OVL-9, VAL-4, VAL-7, PERF-3 |
 | 1a | CI: `ticksim sample`, the LFS sample, Dockerfile, compose e2e test, single-core performance floor, workflow | CI-* |

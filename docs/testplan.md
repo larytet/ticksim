@@ -68,6 +68,14 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-M-2 | unit | Fill probability within the horizons, on a constructed set: the buckets and counts are exact. | EMP-2 |
 | TEST-M-3 | unit | Midpoint first-print time, markouts at each horizon, and maker income on constructed data. | EMP-3, EMP-4, EMP-5 |
 | TEST-M-4 | unit | Arrival race counts after a new level forms. | EMP-6 |
+| TEST-M-6 | unit | Kaplan-Meier: on a constructed set with cancels, the estimate and its Greenwood interval equal values computed by hand, and differ from the naive share. | EMP-8 |
+| TEST-M-7 | unit | State at arrival: each position class, rank, shares ahead, spread, midpoint flag and imbalance on hand-written books. | EMP-9 |
+| TEST-M-8 | unit | `--min-rest L`: orders cancelled or filled before L leave the curve; the conditional probability equals the hand computation. | EMP-10 |
+| TEST-M-9 | unit | Reactions: joins, step-ahead and opposite-touch times after a new inside order. | EMP-11 |
+| TEST-M-10 | unit | Hidden prints at the midpoint and inside the spread per minute. | EMP-12 |
+| TEST-M-11 | unit | Escaped fills: a ghost after a cancel is filled when executions at its price use up the shares ahead of it, or by a trade-through; not by a quote move, nor by a hidden print; not after 100 ms; the delay buckets and markouts are exact. | EMP-14 |
+| TEST-M-12 | unit | Late entry at L: an order filled before L is not in the risk set; one cancelled before L is not counted as unfilled; the curve equals the hand computation. | EMP-10 |
+| TEST-M-13 | unit + host | Out-of-sample matching: the seeded split is stable; on the host the predicted and observed fill shares per bucket are reported with the binomial test. | EMP-15 |
 | TEST-M-5 | host | `ticksim empirical` on the reference days: tables are written; sanity bounds (probabilities in [0,1] and rising with the horizon, fills do not exceed executed volume). | EMP-1..7 |
 
 ## O. Overlay (steps 3 and 4)
@@ -101,6 +109,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-V-3 | host | Calibration (step 5): clone fill probability and time to fill against the empirical tables, binomial test at 99%, by bucket. | VAL-4 |
 | TEST-V-4 | host | Conservation (step 4) on a full simulated day: violations equal the reported rule 2 and 4 displacement, and nothing else. | VAL-5 |
 | TEST-V-5 | sample | Determinism: run twice and compare the output files byte for byte. | VAL-6, C-3 |
+| TEST-V-7 | host | Matched estimate against queue replay by bucket (step 3): the gate for the analog model. | VAL-7 |
 | TEST-V-6 | sample | Shadow tests on the committed sample, so CI covers them without the host. | VAL-2, VAL-3 |
 
 ## S. Strategy and outputs (step 5)
@@ -111,6 +120,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-S-2 | unit | Multi-symbol merge order by `(ts, seq)`; netted inventory. | STR-2 |
 | TEST-S-3 | sample | Output tables have their columns, and the totals restricted to rules 1 and 3 are present. | OUT-1 |
 | TEST-S-4 | sample | Each stress flag changes what it should change and nothing else. | OUT-2 |
+| TEST-S-6 | sample | Ranges: pessimistic <= point <= optimistic fills on the sample; analog draws are seeded and reproducible. | OUT-4, OVL-9 |
 | TEST-S-5 | host | `ticksim run` with the example strategy over the reference days, including the latency curve. | OUT-1, OUT-3 |
 
 ## P. Performance (every step)
