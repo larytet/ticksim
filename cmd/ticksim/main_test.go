@@ -101,3 +101,21 @@ func TestCLI_Shadow(t *testing.T) {
 		t.Fatalf("rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}
 }
+
+func TestCLI_Run(t *testing.T) {
+	out := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	rc := run(context.Background(), []string{"run", "join", "2026-01-05", "TEST", "--data", "../../testdata/sample", "--out", out, "--param", "size=10"}, &stdout, &stderr)
+	if rc != 0 || !strings.Contains(stdout.String(), "pessimistic") {
+		t.Fatalf("rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	for _, f := range []string{"fills", "orders", "summary"} {
+		if _, err := os.Stat(out + "/join/2026-01-05/" + f + ".parquet"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout.Reset()
+	if rc := run(context.Background(), []string{"strategies"}, &stdout, &stderr); rc != 0 || !strings.Contains(stdout.String(), "join:") {
+		t.Fatal(stdout.String())
+	}
+}

@@ -20,6 +20,9 @@ type Rules struct {
 	Rule2 bool // an execution at our price against an order behind us fills us first
 	Rule4 bool // alone at a new inside price, executions at the old touch or worse fill us first
 	Rule8 bool // a hidden execution at our price fills us while we are displayed there
+	// Touch: rule 9, the optimistic bound of OUT-4. Any touch of our price fills us: every execution at it (whatever
+	// is ahead), a hidden print at it, and an opposite quote reaching it (for all our remaining shares).
+	Touch bool
 }
 
 // DefaultRules: rules 2 and 4 on, rule 8 off.
@@ -214,6 +217,7 @@ type Sim struct {
 	crossCum int64
 	evSize   int32
 	consumed map[pkey]taken // displayed shares our taking orders consumed (OVL-5)
+	emptied  bool           // a level of ours lost its last order: prune after the event
 }
 
 type taken struct {
@@ -450,6 +454,9 @@ func (s *Sim) close(o *Order, st Status, ts int64) {
 				break
 			}
 		}
+		if len(l.orders) == 0 {
+			s.emptied = true
+		}
 	}
 	o.Status, o.End = st, ts
 }
@@ -498,6 +505,9 @@ func (s *Sim) Step(ev *event.Event) {
 	s.now = ev.Ts
 	s.watch(ev)
 	s.Book.Apply(ev)
+	if s.emptied {
+		s.prune()
+	}
 	if s.OnEvent != nil {
 		s.OnEvent(s, ev)
 	}
@@ -559,6 +569,9 @@ func (s *Sim) watch(ev *event.Event) {
 	case event.Add:
 		s.recover(ev.Side, ev.Price)
 		s.arrival(ev.Side, ev.Price, int64(ev.Size), 0)
+		if s.Cfg.Rules.Touch && (ev.Side == event.Bid || ev.Side == event.Ask) {
+			s.quoteTouch(ev, ev.Side, ev.Price)
+		}
 	case event.Cancel, event.Reduce, event.Replace:
 		info, ok := s.Book.Lookup(ev.OrderID)
 		if !ok {
@@ -575,6 +588,9 @@ func (s *Sim) watch(ev *event.Event) {
 		s.aheadGone(&info, n)
 		if ev.Kind == event.Replace {
 			s.arrival(info.Side, ev.Price, int64(ev.Size), 0)
+			if s.Cfg.Rules.Touch {
+				s.quoteTouch(ev, info.Side, ev.Price)
+			}
 		}
 	case event.Exec, event.ExecPrice:
 		info, ok := s.Book.Lookup(ev.OrderID)
@@ -676,19 +692,41 @@ func (s *Sim) exec(ev *event.Event, info *book.OrderInfo, n int64) {
 	ids = append(ids[:0], l.orders...)
 	for _, id := range ids {
 		o := &s.Orders[id]
+		rule := uint8(2)
 		if rk.less(o.Key) {
 			o.Ahead = max(0, o.Ahead-n)
-			continue
-		}
-		if !s.Cfg.Rules.Rule2 || o.Ahead > 0 {
-			continue
+			if !s.Cfg.Rules.Touch {
+				continue
+			}
+			rule = 9
+		} else if !s.Cfg.Rules.Rule2 || o.Ahead > 0 {
+			if !s.Cfg.Rules.Touch {
+				continue
+			}
+			rule = 9
 		}
 		avail := budget()
 		if f := min(avail, int64(o.Rem)); f > 0 {
-			s.fill(o, ev, f, 2, sw)
+			s.fill(o, ev, f, rule, sw)
 			avail -= f
 		}
 		spend(avail)
+	}
+}
+
+// quoteTouch (rule 9): a recorded order on the other side at or through our price fills all we have left there.
+func (s *Sim) quoteTouch(ev *event.Event, oppSide int8, price int64) {
+	ours := s.side(-oppSide)
+	ids := []int32(nil)
+	for _, p := range ours.prices {
+		if ours.better(price, p) { // the other side's price does not reach ours
+			break
+		}
+		ids = append(ids[:0], ours.byPrice[p].orders...)
+		for _, id := range ids {
+			o := &s.Orders[id]
+			s.fill(o, ev, int64(o.Rem), 9, -1)
+		}
 	}
 }
 
@@ -713,8 +751,12 @@ func (s *Sim) hidden(ev *event.Event) {
 			}
 		}
 	}
-	if !s.Cfg.Rules.Rule8 {
+	if !s.Cfg.Rules.Rule8 && !s.Cfg.Rules.Touch {
 		return
+	}
+	rule := uint8(8)
+	if !s.Cfg.Rules.Rule8 {
+		rule = 9
 	}
 	shared := n
 	for si := range s.sides {
@@ -730,12 +772,30 @@ func (s *Sim) hidden(ev *event.Event) {
 				avail = n
 			}
 			if f := min(avail, int64(o.Rem)); f > 0 {
-				s.fill(o, ev, f, 8, sw)
+				s.fill(o, ev, f, rule, sw)
 				avail -= f
 			}
 			if !s.Cfg.Independent {
 				shared = avail
 			}
 		}
+	}
+}
+
+// prune drops our levels that hold no order. Their hidden-print counters only matter relative to each order's own
+// baseline, so a level made again later starts afresh. Never called while a loop walks the levels.
+func (s *Sim) prune() {
+	s.emptied = false
+	for si := range s.sides {
+		sl := &s.sides[si]
+		keep := sl.prices[:0]
+		for _, p := range sl.prices {
+			if len(sl.byPrice[p].orders) > 0 {
+				keep = append(keep, p)
+			} else {
+				delete(sl.byPrice, p)
+			}
+		}
+		sl.prices = keep
 	}
 }

@@ -430,3 +430,25 @@ func TestVAL5_ConservationAndPair(t *testing.T) {
 		t.Fatal(buf.String())
 	}
 }
+
+// Rule 9 (optimistic only): an opposite quote reaching our price fills us; an execution at our price fills us
+// whatever is ahead.
+func TestOVL_Rule9Touch(t *testing.T) {
+	g := &seqGen{}
+	s := New(Config{Rules: Rules{Touch: true}})
+	var a, b int32
+	evs := base(g)
+	s.OnEvent = func(s *Sim, ev *event.Event) {
+		if ev.Seq == 3 {
+			a = s.Post(B, P, 50)      // behind 200 shares
+			b = s.Post(A, P+2*T, 100) // above the ask
+		}
+	}
+	run(s, evs...)
+	s.OnEvent = nil
+	run(s, g.ev(event.Exec, 20, 1, B, P, 30), g.ev(event.Add, 21, 5, B, P+2*T, 10))
+	if s.Orders[a].Filled != 30 || s.Orders[b].Status != Filled {
+		t.Fatalf("%+v\n%+v", s.Orders[a], s.Orders[b])
+	}
+	rules(t, s, 9, 9)
+}

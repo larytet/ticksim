@@ -342,6 +342,12 @@ The simulator is not used for results until all of these pass (testplan, section
   `OnEvent(book BookView, ev *Event, me *Account)`, called after each event `m` with the book through `m`. Its
   actions take effect with the delays of OVL-1.
   `Account` offers `Post`, `Cancel`, `Replace`, `Take`, `OpenOrders`, `Inventory`.
+  **Decoupling (as built).** The simulator (packages `book`, `overlay`, `dfs`, `empirical`) knows nothing of
+  strategies. Package `strategy` is only what a strategy sees: a read-only `Book` view, the event, an `Account`,
+  fills (optional `OnFill`), parameters and a registry by name; it does not import the simulator. Package `run` is
+  the only place where the two meet: one account per symbol backed by an overlay simulation, the accounting, the
+  outputs, and engines (variants) stepping through one merged stream in parallel. Example strategies live in
+  package `strategies`; a strategy kept elsewhere registers itself the same way.
 - **STR-2** Multi-symbol runs merge the streams of several symbols of one day by `(ts, seq)`. Inventory can be
   netted across a group of symbols.
 - **OUT-1** `fills`, `orders`, `summary`, `latency_curve`, `daily` as described in the README, written as parquet
@@ -350,6 +356,11 @@ The simulator is not used for results until all of these pass (testplan, section
   traded through ours), point (all switched-on rules, with the analog model where replay cannot decide) and
   optimistic (any touch of our price fills us). A strategy that wins only in the optimistic case is reported as
   such. The analog results are a distribution (OVL-9).
+  As built: three engines over one merged stream, each with its own strategy instance (fills change what a
+  strategy does next, so each bound is its own run). Pessimistic: rules 2, 4 and 8 off (taking fills count: they
+  are certain). Optimistic: every rule plus rule 9 ("touch": every execution at our price whatever is ahead, a
+  hidden print at it, and an opposite quote reaching it fill us). The text summary says in which variants the net
+  is positive, and "wins only in the optimistic case" when that is so. The analog part waits for the gates.
 - **OUT-2** Stress flags: fees doubled, rebate zero, queue ahead doubled, rule 3 fills only, a rival behind us
   after a delay, a rival taking our place a share of the time, signals shifted by 1 s and 1 min.
 - **OUT-3** A command-line tool: `ticksim days|symbols|pull|integrity|empirical|shadow|run`. `run` takes a
@@ -367,6 +378,9 @@ cache:
   datafeedfs cache, read without decoding.
 - **PERF-2** Book rebuild with the integrity report: at least 10 million events per second.
 - **PERF-3** Overlay simulation with a simple strategy: at least 5 million events per second.
+  First result (AAPL 2026-12-21, a strategy following the best bid, one engine): 2.7 million events per second,
+  short of the target. Most of the time is the rebuild of the recorded book, where adding or removing a price level
+  far from the touch shifts every better level in memory; a level layout that avoids the shift is the next step.
 - **PERF-4** Memory: the events of one symbol and day stay in memory (32 bytes each, so 100 M events is 3.2 GB).
   The book uses memory in proportion to the live orders, not to the events.
 - **PERF-5 Use the cores.** ticksim uses every core where the work allows it, by default `GOMAXPROCS` workers
@@ -408,7 +422,9 @@ cache:
   only if the container exits with 0. The same command runs locally (`make e2e`).
 - **CI-3 Happy path only.** The e2e test checks that the sample reads, the book rebuilds and the integrity report
   says "usable", through the `ticksim` command line (`--data`, `--pull never`). Failure cases are left to the
-  unit tests.
+  unit tests. From step 3 on it also runs, on the same sample: `shadow` (0 unexplained mismatches), `gate` (runs and
+  gives a verdict), `run take` (shares are taken, step 4) and `run join` (three variants printed; fills, orders and
+  summary tables written, step 5).
 - **CI-4 The sample is one second of real data after the opening bell.** `testdata/e2e/stream/AAPL/2019-06-04.parquet`
   holds the real Nasdaq TotalView-ITCH messages for AAPL on 2019-06-04 from 09:30:00 New York time for one second
   (the window may be 100 ms to a few seconds), in the datafeedfs stream schema. It starts with a snapshot of the

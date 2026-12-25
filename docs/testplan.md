@@ -142,6 +142,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 |---|---|---|---|
 | TEST-C-1 | unit | `ticksim sample` from the start of a hand-written day has no snapshot and exactly the first messages; from a later start: the snapshot holds exactly the orders live at the window start, with their remaining sizes and original (ts, seq); the window holds exactly the messages inside it; the result rebuilds to the same book as the full day at the window end. | CI-4 |
 | TEST-C-2 | e2e | In Docker Compose, `ticksim integrity --data /data --pull never 2019-06-04 AAPL` exits 0 and reports the day usable. | CI-2, CI-3 |
+| TEST-C-5 | e2e | Steps 3 to 5 on the sample: `shadow` reports 0 unexplained mismatches; `gate` prints a verdict; `run take` takes shares; `run join` prints the three variants and writes fills, orders and summary. | CI-3 |
 | TEST-C-3 | e2e | On one CPU, `--timing` events per second are at or above `e2e/perf_floor`. | CI-5 |
 | TEST-C-4 | ci | The workflow runs the unit tests and the e2e job on every push, with LFS checkout. | CI-1 |
 

@@ -25,7 +25,10 @@ import (
 	"github.com/larytet/ticksim/empirical"
 	"github.com/larytet/ticksim/event"
 	"github.com/larytet/ticksim/overlay"
+	simrun "github.com/larytet/ticksim/run"
 	"github.com/larytet/ticksim/sample"
+	_ "github.com/larytet/ticksim/strategies"
+	"github.com/larytet/ticksim/strategy"
 	"github.com/larytet/ticksim/validate"
 )
 
@@ -45,6 +48,9 @@ commands:
   shadow DAY SYMBOL...             clones just behind and ahead of sampled real orders must fill as the real order
                                    says (VAL-2, VAL-3); exit 1 on any mismatch not explained by an execution
                                    out of queue order in the recorded data
+  run STRATEGY DAY SYMBOL...       run a strategy over the symbols of one day merged by time; three variants (OUT-4):
+                                   pessimistic, point, optimistic; DIR/STRATEGY/DAY/{fills,orders,summary}.parquet
+  strategies                       the registered strategies
   gate DAY SYMBOL...               replay against matched curves where a real order is in our place (VAL-7): the
                                    gate for the analog model; the verdict is printed, exit 0 either way
 
@@ -66,8 +72,12 @@ flags (anywhere: before or after the command and its arguments; "--" ends the fl
   --ms N             sample: window length in milliseconds (default 5)
   --out DIR          sample, empirical: output directory
   --fraction X       shadow, gate: share of the real orders sampled (default 0.1)
+  --param K=V,...    run: strategy parameters
+  --latency D,O,C    run: decide, order and cancel latency (default 0,20us,20us)
+  --group S:G,...    run: symbols netted together for inventory
+  --rebate X         empirical, run: maker rebate, dollars per share (default 0.0020)
+  --take-fee X       run: fee of taking orders, dollars per share (default 0.0030)
   --min-rest LIST    empirical: late-entry times for the fill curves, e.g. 20us,100us (0 is always included)
-  --rebate X         empirical: maker rebate, dollars per share (default 0.0020)
 `
 
 // exit statuses
@@ -96,6 +106,10 @@ type options struct {
 	cpuProf string
 	rebate  float64
 	frac    float64
+	param   string
+	latency string
+	group   string
+	takeFee float64
 	jobs    int
 	args    []string
 }
@@ -119,6 +133,10 @@ func parse(name string, args []string, getenv func(string) string, stderr io.Wri
 	fs.StringVar(&o.cpuProf, "cpuprofile", "", "")
 	fs.Float64Var(&o.rebate, "rebate", 0.0020, "")
 	fs.Float64Var(&o.frac, "fraction", 0.1, "")
+	fs.StringVar(&o.param, "param", "", "")
+	fs.StringVar(&o.latency, "latency", "0,20us,20us", "")
+	fs.StringVar(&o.group, "group", "", "")
+	fs.Float64Var(&o.takeFee, "take-fee", 0.0030, "")
 	fs.IntVar(&o.jobs, "j", runtime.NumCPU(), "")
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	// flags may come anywhere: the standard flag package stops at the first argument, so parse again after each one
@@ -200,6 +218,12 @@ func runEnv(ctx context.Context, args []string, getenv func(string) string, stdo
 		err = cmdEmpirical(ctx, o, stdout, stderr)
 	case "shadow":
 		err = cmdShadow(ctx, o, stdout, stderr)
+	case "run":
+		err = cmdRun(ctx, o, stdout, stderr)
+	case "strategies":
+		for _, l := range strategy.List() {
+			fmt.Fprintln(stdout, l)
+		}
 	case "gate":
 		err = cmdGate(ctx, o, stdout, stderr)
 	default:
@@ -626,6 +650,105 @@ func cmdGate(ctx context.Context, o *options, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s: %w", k, errs[i])
 		}
 		res[i].Write(stdout, k.String())
+	}
+	return nil
+}
+
+// streamSource reads one symbol's day with pipelined decoding and serves its row groups as chunks.
+func streamSource(path, symbol string) simrun.Source {
+	ch := make(chan []event.Event, 4)
+	errc := make(chan error, 1)
+	go func() {
+		_, err := dfs.ReadStreamEach(path, func(part []event.Event) error {
+			ch <- part
+			return nil
+		})
+		errc <- err
+		close(ch)
+	}()
+	return simrun.Source{Symbol: symbol, Next: func() ([]event.Event, error) {
+		for c := range ch {
+			if len(c) > 0 {
+				return c, nil
+			}
+		}
+		select {
+		case err := <-errc:
+			errc <- err
+			return nil, err
+		default:
+			return nil, nil
+		}
+	}}
+}
+
+func cmdRun(ctx context.Context, o *options, stdout, stderr io.Writer) error {
+	if len(o.args) < 3 {
+		return usageError("run needs STRATEGY DAY SYMBOL...")
+	}
+	name := o.args[0]
+	f, ok := strategy.Lookup(name)
+	if !ok {
+		return usageError(fmt.Sprintf("no strategy %q; `ticksim strategies` lists them", name))
+	}
+	params, err := strategy.ParseParams(o.param)
+	if err != nil {
+		return usageError(err.Error())
+	}
+	var lat [3]int64
+	parts := strings.Split(o.latency, ",")
+	if len(parts) != 3 {
+		return usageError("--latency wants decide,order,cancel")
+	}
+	for i, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "0" {
+			continue
+		}
+		d, err := time.ParseDuration(p)
+		if err != nil {
+			return usageError(fmt.Sprintf("bad --latency %q: %v", p, err))
+		}
+		lat[i] = int64(d)
+	}
+	groups := map[string]string{}
+	if o.group != "" {
+		for _, sg := range strings.Split(o.group, ",") {
+			s, g, ok := strings.Cut(sg, ":")
+			if !ok {
+				return usageError("--group wants SYMBOL:GROUP,...")
+			}
+			groups[strings.TrimSpace(s)] = strings.TrimSpace(g)
+		}
+	}
+	day := o.args[1]
+	ks := make([]dfs.Key, 0, len(o.args)-2)
+	for _, s := range o.args[2:] {
+		ks = append(ks, dfs.Key{Symbol: s, Day: day})
+	}
+	if err := o.puller(stderr).Ensure(ctx, ks); err != nil {
+		return err
+	}
+	sources := make([]simrun.Source, len(ks))
+	for i, k := range ks {
+		sources[i] = streamSource(o.cfg.StreamPath(k.Symbol, k.Day), k.Symbol)
+	}
+	base := simrun.Config{
+		Sim:    overlay.Config{Latency: overlay.Latency{Decide: lat[0], Order: lat[1], Cancel: lat[2]}, Rules: overlay.DefaultRules()},
+		Fees:   simrun.Fees{Rebate: o.rebate, TakeFee: o.takeFee},
+		Groups: groups,
+	}
+	res, err := simrun.Run(name, day, f, params, simrun.Range(base), sources)
+	if err != nil {
+		return err
+	}
+	res.WriteText(stdout)
+	if o.out != "" {
+		dir, err := res.Write(o.out)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "tables: %s\n", dir)
 	}
 	return nil
 }
