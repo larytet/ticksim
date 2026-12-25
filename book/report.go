@@ -21,6 +21,8 @@ type Report struct {
 	PriceMismatch      int64                 // E, X or D price differs from the order's in the book
 	CancelSizeMismatch int64                 // D shares differ from the order's remaining size
 	DuplicateAdds      int64                 // ADD (or the new id of a REPLACE) of an id that is already live
+	ZeroSizeAdds       int64                 // ADD or REPLACE with size 0 (added anyway, counted)
+	SharesByKind       [event.NumKinds]int64 // shares of each kind of event
 
 	LockedNs, CrossedNs       int64 // total time the book was locked (bid == ask) or crossed (bid > ask)
 	LockedRegNs, CrossedRegNs int64 // the same, within regular hours 09:30 to 16:00 New York time
@@ -47,6 +49,7 @@ func (r *Report) count(ev *event.Event) {
 	r.Events++
 	if ev.Kind < event.NumKinds {
 		r.ByKind[ev.Kind]++
+		r.SharesByKind[ev.Kind] += int64(ev.Size)
 	}
 }
 
@@ -110,8 +113,14 @@ func (r *Report) Write(w io.Writer) {
 		}
 	}
 	fmt.Fprintf(w, "  unknown-order events %d (executions %d)\n", r.UnknownTotal(), r.UnknownExecs())
-	fmt.Fprintf(w, "  negative sizes %d, side mismatches %d, price mismatches %d, delete size mismatches %d, duplicate adds %d\n",
-		r.NegativeSize, r.SideMismatch, r.PriceMismatch, r.CancelSizeMismatch, r.DuplicateAdds)
+	disp := r.SharesByKind[event.Exec] + r.SharesByKind[event.ExecPrice]
+	hid := r.SharesByKind[event.TradeHidden]
+	if disp+hid > 0 {
+		fmt.Fprintf(w, "  executed shares: displayed %d, hidden %d (%.1f%% hidden), cross %d\n", disp, hid,
+			100*float64(hid)/float64(disp+hid), r.SharesByKind[event.Cross])
+	}
+	fmt.Fprintf(w, "  negative sizes %d, side mismatches %d, price mismatches %d, delete size mismatches %d, duplicate adds %d, zero-size adds %d\n",
+		r.NegativeSize, r.SideMismatch, r.PriceMismatch, r.CancelSizeMismatch, r.DuplicateAdds, r.ZeroSizeAdds)
 	fmt.Fprintf(w, "  crossed %s (regular hours %s, %d events), locked %s (regular hours %s)\n",
 		time.Duration(r.CrossedNs), time.Duration(r.CrossedRegNs), r.CrossedEvents, time.Duration(r.LockedNs), time.Duration(r.LockedRegNs))
 	fmt.Fprintf(w, "  orders live at the end %d\n", r.LiveAtEnd)

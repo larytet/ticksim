@@ -57,6 +57,12 @@ Nasdaq TotalView-ITCH, one pcap per day).
   ticksim settings (flags and the environment variables `TICKSIM_DFS_MOUNT`, `TICKSIM_DFS_CONFIG`,
   `TICKSIM_DFS_BIN`). `TICKSIM_DFS_DIR` sets the datafeedfs directory they default under (default `~/datafeedfs`). A feed name (`--feed`) selects a
   per-venue tree (`/FEED/stream/...`) when datafeedfs is configured with several feeds.
+- **DATA-8 Printable flag (needed from datafeedfs).** ITCH marks each execution-with-price (`C`) as printable or
+  not; a non-printable execution is reported again in a later print, typically the cross, so counting it as volume
+  double counts. The datafeedfs stream schema does not carry the flag yet. Until it does, volume figures that add
+  EXEC_PRICE and CROSS shares say that they may double count, and ticksim never sums them into one number without
+  that note. When datafeedfs adds the flag, the adapter puts it in `flags` (bit 0 printable) and volume figures
+  leave non-printable executions out.
 - **DATA-7 Local files.** Any directory with the same `stream/SYMBOL/DAY.parquet` layout can be used instead of the
   mount (`--data DIR`). No pull is possible there; a missing file is an error. Small fixed samples for CI are kept
   in this form under `testdata/` (section 10).
@@ -78,7 +84,7 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
   | `X` partial cancel | REDUCE | shares removed |
   | `D` delete | CANCEL | shares remaining before the delete |
   | `U` replace | REPLACE (`order_id` old, `new_order_id` new, new price and size) | new size |
-  | `P` non-displayed trade | TRADE_HIDDEN | shares traded |
+  | `P` non-displayed trade | TRADE_HIDDEN, side None (EVT-7) | shares traded |
   | `Q` cross | CROSS | shares crossed |
 
   HALT and RESUME are not in the stream kind. They are absent in version 1, and this absence is stated in every
@@ -87,12 +93,18 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
   within 1e-6 of a whole ten-thousandth is an adapter error. NaN prices are allowed only on events that do not use
   a price (EXEC, REDUCE, CANCEL take the price of the order they act on) and on a CROSS of 0 shares (a cross that
   matched nothing, for example the Nasdaq cross of a symbol listed elsewhere).
-- **EVT-4 Side.** `B` gives +1, `S` gives -1. For events that act on an existing order (E, C, X, D, U), the side and
+- **EVT-4 Side.** `B` gives +1, `S` gives -1, except on TRADE_HIDDEN (EVT-7). For events that act on an existing order (E, C, X, D, U), the side and
   price of the order in the book are authoritative. If the row's side disagrees with the book, that is counted
   in the integrity report.
 - **EVT-5 Order.** Events keep file order. Within one file, `(ts, seq)` must not decrease; a decrease is an adapter
   error. `seq` is the MoldUDP64 sequence number of the whole feed, so per symbol it has natural gaps (other
   symbols' messages). Those gaps are **not** data loss (see BOOK-5).
+- **EVT-7 Hidden trades have no side.** Nasdaq has sent a constant in the buy/sell indicator of non-displayed trades
+  since 2014 (every P row of every day checked says B), so the adapter sets the side of TRADE_HIDDEN to None. Where
+  a use needs the passive side, it is inferred from the price against the displayed book just before the trade:
+  at or below the best bid, the passive order was a hidden bid; at or above the best ask, a hidden ask; strictly
+  inside the spread, unknown (reported as such, never guessed). On the days checked, 91 to 98% of hidden prints
+  were strictly inside the spread (mostly midpoint), so the side is known for few of them.
 - **EVT-6 Replace** loses queue priority: the new order goes to the back of its level, even for a size-down at the
   same price. ITCH has no size-down-only replace; a REDUCE (`X`) keeps priority.
 
@@ -107,7 +119,8 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
   displayed book.
 - **BOOK-3 Crossed and locked book.** After each event outside a cross, best bid < best ask. A violation is recorded
   (count and total crossed time in ns) and **never** repaired.
-- **BOOK-4 Integrity report**, per symbol and day: events by kind; events on unknown orders (by kind); sizes that
+- **BOOK-4 Integrity report**, per symbol and day: events and shares by kind, with the share of hidden executions
+  in all executed shares (14% to 40% on the days checked); ADD or REPLACE of size 0; events on unknown orders (by kind); sizes that
   would go negative; side mismatches (EVT-4); crossed and locked time; orders still live at the end of the day;
   first and last timestamp; the datafeedfs pass result for that day (`seq_gap_messages`, `duplicates` from the
   extraction log, when the log is reachable); and whether HALT/RESUME were available (always "no" in version 1).
@@ -126,7 +139,13 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
 
 ## 5. Empirical tables: the fate of real orders
 
-- **EMP-1** For each real displayed order (ADD, and the new order of a REPLACE): symbol, time of day, side, price
+- **EMP-1a Replace chains.** Replaces outnumber adds on liquid names (AAPL 2026-12-14: 1.63 M replaces against
+  1.50 M adds). A replace is the same participant re-queuing, so the unit of the empirical tables is the **chain**:
+  an ADD and every REPLACE that follows from it, ending with the last order's fill or cancel. Each chain has one
+  fate. Each link (a new price or size, a new place in the queue) is also kept, so that fill probabilities can be
+  given both per chain and per queue position, and tables say which they use. Without this, the tables would be
+  dominated by quote flicker.
+- **EMP-1** For each real displayed order (an ADD, and each link of its replace chain, EMP-1a): symbol, time of day, side, price
   relative to the touch and to the midpoint in ticks, size, shares ahead at arrival, queue rank at arrival,
   whether it formed a new price level, spread in ticks, and its fate (filled, partly filled, cancelled, live at
   the end), with time to first fill and time to full fill.
@@ -144,8 +163,11 @@ The datafeedfs adapter turns each stream row into one normalized event. The core
 
 Recorded events are never changed. Our orders live in an overlay over the rebuilt book.
 
-- **OVL-1 Latency.** Three parameters in ns: `t_decide`, `t_order`, `t_cancel`. An action triggered by event `m`
-  takes effect at `ts(m) + delay`. Every recorded event with a timestamp at or before that moment is applied first.
+- **OVL-1 Latency, one definition.** Three parameters in ns: `t_decide`, `t_order`, `t_cancel`. The strategy is
+  called after event `m` and sees the book through `m` (every event up to and including `m`, nothing later). An
+  order it sends lands at `ts(m) + t_decide + t_order`; a cancel takes effect at `ts(m) + t_decide + t_cancel`.
+  Every recorded event with a timestamp at or before that moment is applied first. There is no "book as of
+  ts - t_decide": the time the decision takes is added after `m`, never subtracted before it.
 - **OVL-2 Arrival cost.** For each of our orders: shares added at our price and shares executed at our price
   between the trigger and our arrival.
 - **OVL-3 Queue position.** On joining an existing price, we go behind every order resting there at our arrival,
@@ -161,15 +183,24 @@ Recorded events are never changed. Our orders live in an overlay over the rebuil
   4. When we are alone at an inside price, a marketable order that executed at the old touch or worse fills us
      first.
   5. A quote that moves to or through our price without an execution is never a fill.
-  6. Hidden (TRADE_HIDDEN) and cross executions never fill us. They are counted as "traded past us".
+  6. Hidden (TRADE_HIDDEN) and cross executions never fill us. They are counted as "traded past us", and
+     reported by where they printed (at our price, inside it, elsewhere; EVT-7).
   7. Partial fills are tracked, and the remainder keeps its place.
+  8. A hidden execution at our price while we are displayed there would have reached us first, because displayed
+     orders have priority over hidden ones at the same price. It fills us, up to its size. **Off by default**,
+     tagged with its own rule number and always reported apart; a run states whether it was on.
+- **OVL-8 Sweeps.** Fill rules 2, 3, 4 and 8 need the incoming (aggressor) order, which the feed does not give:
+  there is no match number. Consecutive executions (EXEC, EXEC_PRICE, TRADE_HIDDEN) with the same timestamp, on the
+  same passive side where it is known, are grouped into one **sweep**, taken to be one incoming order. Each share of
+  a sweep can fill us at most once, whatever rule would apply, so a trade-through over several levels is not
+  counted again at each level. The sweep's size, levels and worst price are kept with every fill it produced.
 - **OVL-5 Taking orders.** Our marketable order consumes displayed size at its arrival, level by level, never more
   than is displayed. The consumed size is hidden from the overlay book until the next recorded event at that
   level (default recovery rule; other rules are configurable).
 - **OVL-6 Cancel race.** A cancel takes effect at `ts + t_cancel`. An execution that reaches us earlier fills us.
   "Cancel sent, filled anyway" is counted.
 - **OVL-7 Rules 2 and 4 can be switched off.** Both are on by default, and every result is reported with and
-  without them.
+  without them. Rule 8 is off by default (OVL-4).
 
 ## 7. Validation: the pass mark
 
@@ -192,7 +223,8 @@ The simulator is not used for results until all of these pass (testplan, section
 ## 8. Strategy interface and outputs
 
 - **STR-1** A strategy is a Go interface:
-  `OnEvent(book BookView, ev *Event, me *Account)`. The book view shows only what was public at `ts - t_decide`.
+  `OnEvent(book BookView, ev *Event, me *Account)`, called after each event `m` with the book through `m`. Its
+  actions take effect with the delays of OVL-1.
   `Account` offers `Post`, `Cancel`, `Replace`, `Take`, `OpenOrders`, `Inventory`.
 - **STR-2** Multi-symbol runs merge the streams of several symbols of one day by `(ts, seq)`. Inventory can be
   netted across a group of symbols.

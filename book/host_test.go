@@ -300,3 +300,51 @@ func BenchmarkHost_PERF5_ReadStreamOneWorker(b *testing.B) {
 	dfs.DecodeWorkers = 1
 	BenchmarkHost_PERF1_ReadStream(b)
 }
+
+// TEST-E-7: the P rows' side column is constant on real days (the reason for EVT-7), and where hidden prints fall.
+func TestHost_EVT7_HiddenSide(t *testing.T) {
+	cfg, keys := cachedKeys(t)
+	for _, k := range keys {
+		path := cfg.StreamPath(k.Symbol, k.Day)
+		sides := map[string]int{}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type row struct {
+			Event string `parquet:"event,dict"`
+			Side  string `parquet:"side,dict"`
+		}
+		r := parquet.NewGenericReader[row](f)
+		buf := make([]row, 8192)
+		for {
+			n, err := r.Read(buf)
+			for i := 0; i < n; i++ {
+				if buf[i].Event == "P" {
+					sides[buf[i].Side]++
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		r.Close()
+		f.Close()
+		if len(sides) > 1 {
+			t.Errorf("%s: P side is not constant: %v (EVT-7 assumes it is)", k, sides)
+		}
+		evs, err := dfs.ReadStream(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := New()
+		where := map[int8]int{}
+		for i := range evs {
+			if evs[i].Kind == event.TradeHidden {
+				where[b.HiddenPassiveSide(evs[i].Price)]++
+			}
+			b.Apply(&evs[i])
+		}
+		t.Logf("%s: P side column %v; passive side bid %d, ask %d, unknown (inside the spread) %d", k, sides, where[event.Bid], where[event.Ask], where[event.None])
+	}
+}

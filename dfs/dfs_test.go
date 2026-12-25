@@ -230,7 +230,7 @@ func TestEVT2_Mapping(t *testing.T) {
 		{StreamRow{1, "X", 13, 7, 0, "B", 12.34, 10}, event.Event{Ts: 1, Seq: 13, OrderID: 7, Price: 123400, Size: 10, Kind: event.Reduce, Side: event.Bid}},
 		{StreamRow{1, "D", 14, 7, 0, "B", 12.34, 50}, event.Event{Ts: 1, Seq: 14, OrderID: 7, Price: 123400, Size: 50, Kind: event.Cancel, Side: event.Bid}},
 		{StreamRow{1, "U", 15, 7, 8, "B", 12.33, 60}, event.Event{Ts: 1, Seq: 15, OrderID: 7, NewOrderID: 8, Price: 123300, Size: 60, Kind: event.Replace, Side: event.Bid}},
-		{StreamRow{1, "P", 16, 0, 0, "B", 12.345, 300}, event.Event{Ts: 1, Seq: 16, Price: 123450, Size: 300, Kind: event.TradeHidden, Side: event.Bid}},
+		{StreamRow{1, "P", 16, 0, 0, "B", 12.345, 300}, event.Event{Ts: 1, Seq: 16, Price: 123450, Size: 300, Kind: event.TradeHidden, Side: event.None}},
 		{StreamRow{1, "Q", 17, 0, 0, "", 12.3, 5000}, event.Event{Ts: 1, Seq: 17, Price: 123000, Size: 5000, Kind: event.Cross, Side: event.None}},
 	}
 	for _, c := range cases {

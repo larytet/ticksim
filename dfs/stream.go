@@ -63,6 +63,11 @@ func Convert(r *StreamRow, row int64) (event.Event, error) {
 	if ev.Kind == event.Replace {
 		ev.NewOrderID = r.NewRef
 	}
+	if ev.Kind == event.TradeHidden {
+		// Nasdaq sends a constant buy/sell indicator on non-displayed trades (always B on every day checked): it says
+		// nothing about the passive side, which is inferred from the price against the book where possible (EVT-7)
+		ev.Side = event.None
+	}
 	if math.IsNaN(r.Price) {
 		// only events that act on an order already in the book can do without a price
 		switch {
@@ -139,20 +144,28 @@ func DecodeStreamEach(r io.ReaderAt, size int64, each func(part []event.Event) e
 	stop := make(chan struct{})
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
-	for i := range groups {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			defer close(done[i])
-			select { // groups start in file order, so the next one the consumer needs is decoded first
+	// one launcher takes the worker slots in file order, so the group the consumer needs next is decoded first
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range groups {
+			select {
 			case sem <- struct{}{}:
 			case <-stop:
+				for ; i < len(groups); i++ {
+					close(done[i])
+				}
 				return
 			}
-			defer func() { <-sem }()
-			errs[i] = decodeGroup(groups[i], out[offsets[i]:offsets[i+1]], offsets[i])
-		}(i)
-	}
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				defer close(done[i])
+				defer func() { <-sem }()
+				errs[i] = decodeGroup(groups[i], out[offsets[i]:offsets[i+1]], offsets[i])
+			}(i)
+		}
+	}()
 	var firstErr error
 	for i := range groups {
 		<-done[i]

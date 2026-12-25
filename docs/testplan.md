@@ -39,6 +39,8 @@ make e2e             # the CI end-to-end test in Docker Compose
 |---|---|---|---|
 | TEST-E-1 | unit | Each stream event letter maps to the right kind, side and size (table in EVT-2), including `U` with both ids and `P`/`Q` with ref 0. | EVT-1, EVT-2 |
 | TEST-E-2 | unit | Price conversion: 123.4567 becomes 1234567; 0.0001 becomes 1; a price that is off-grid by more than 1e-6 is an error; NaN is allowed only where the price is not used. | EVT-3 |
+| TEST-E-6 | unit | TRADE_HIDDEN gets side None whatever the row says; the passive side is inferred at or through the bid and the ask, and is unknown strictly inside the spread. | EVT-7 |
+| TEST-E-7 | host | On each reference day: the P rows' side column is constant (the reason for EVT-7), and the share of hidden prints at, through and inside the touch is reported. | EVT-7 |
 | TEST-E-3 | unit | A decreasing `(ts, seq)` is an error; gaps in `seq` are not. | EVT-5 |
 | TEST-E-4 | sample | Read a committed sample parquet (written in the datafeedfs schema by a test helper) and compare it with the expected event list. | DATA-2, EVT-1 |
 | TEST-E-5 | host | For each reference day, every row converts without an error, and the counts by kind equal a count made directly on the parquet columns. | DATA-2, EVT-2 |
@@ -55,11 +57,13 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-B-6 | unit | Usable day: a pass log with seq gaps, or unknown executions above 0.01%, marks the day unusable. | BOOK-5 |
 | TEST-B-7 | host | `ticksim integrity` on every reference day: a usable day, and unknown-order events listed (expected near zero, because datafeedfs tracks orders from the start of the pcap). | BOOK-4, BOOK-5 |
 | TEST-B-8 | unit | Snapshot of the top N levels and of the queue of one level. | BOOK-6 |
+| TEST-B-9 | unit | Shares by kind and the hidden share; zero-size adds counted. | BOOK-4 |
 
 ## M. Empirical tables (step 2)
 
 | id | level | checks | covers |
 |---|---|---|---|
+| TEST-M-0 | unit | Replace chains: ADD, two REPLACEs and a fill form one chain with one fate and three links; per-chain and per-link fill counts differ as expected. | EMP-1a |
 | TEST-M-1 | unit | On a hand-written day with known fates (filled after 2 ms, partly filled, cancelled, live at the close): the fate, time to first and full fill, rank and shares ahead at arrival are exact. | EMP-1 |
 | TEST-M-2 | unit | Fill probability within the horizons, on a constructed set: the buckets and counts are exact. | EMP-2 |
 | TEST-M-3 | unit | Midpoint first-print time, markouts at each horizon, and maker income on constructed data. | EMP-3, EMP-4, EMP-5 |
@@ -70,7 +74,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 
 | id | level | checks | covers |
 |---|---|---|---|
-| TEST-O-1 | unit | Latency: an action on event m takes effect after all events with ts <= ts(m) + delay; arrival-cost counts. | OVL-1, OVL-2 |
+| TEST-O-1 | unit | Latency: the strategy sees the book through m; an order lands at ts(m) + t_decide + t_order and a cancel at ts(m) + t_decide + t_cancel, after all events up to that time; arrival-cost counts. | OVL-1, OVL-2, STR-1 |
 | TEST-O-2 | unit | Queue within one nanosecond: we go behind a same-ts order with a lower seq. | OVL-3, VAL-1 |
 | TEST-O-3 | unit | Shares ahead fall by exactly the cancel, reduce or execution of an order ahead; orders added later are behind. | OVL-3 |
 | TEST-O-4 | unit | Rule 1: an execution against an order ahead is not a fill. | OVL-4 |
@@ -84,6 +88,8 @@ make e2e             # the CI end-to-end test in Docker Compose
 | TEST-O-12 | unit | Rule 2 (step 4): an execution against an order behind us fills us first; the recorded order keeps the rest. | OVL-4 |
 | TEST-O-13 | unit | Rule 4 (step 4): alone inside, a marketable order at the old touch fills us first. | OVL-4 |
 | TEST-O-14 | unit | Taking orders (step 4): consume level by level, never more than displayed; recovery after the next event at that level. | OVL-5 |
+| TEST-O-16 | unit | Rule 8 (off by default): a hidden print at our price while we are displayed fills us only when switched on, tagged 8, reported apart. | OVL-4 |
+| TEST-O-17 | unit | Sweeps: a trade-through across three levels at one timestamp fills us once, not once per level; executions at different timestamps are separate sweeps. | OVL-8 |
 | TEST-O-15 | unit | With rules 2 and 4 off, those fills disappear and nothing else changes. | OVL-7 |
 
 ## V. Validation (steps 3 to 5)
@@ -101,7 +107,7 @@ make e2e             # the CI end-to-end test in Docker Compose
 
 | id | level | checks | covers |
 |---|---|---|---|
-| TEST-S-1 | unit | The strategy sees the book as of `ts - t_decide`, never later. | STR-1 |
+| TEST-S-1 | unit | The strategy is called after each event with the book through it, never later. | STR-1 |
 | TEST-S-2 | unit | Multi-symbol merge order by `(ts, seq)`; netted inventory. | STR-2 |
 | TEST-S-3 | sample | Output tables have their columns, and the totals restricted to rules 1 and 3 are present. | OUT-1 |
 | TEST-S-4 | sample | Each stress flag changes what it should change and nothing else. | OUT-2 |

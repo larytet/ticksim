@@ -221,6 +221,9 @@ func (b *Book) Apply(ev *event.Event) {
 			r.SideMismatch++
 			break
 		}
+		if ev.Size <= 0 {
+			r.ZeroSizeAdds++
+		}
 		if !b.add(ev.OrderID, ev.Side, ev.Price, ev.Size, ev.Ts, ev.Seq) {
 			r.DuplicateAdds++
 		}
@@ -260,6 +263,9 @@ func (b *Book) Apply(ev *event.Event) {
 			r.SideMismatch++
 		}
 		b.remove(i)
+		if ev.Size <= 0 {
+			r.ZeroSizeAdds++
+		}
 		if !b.add(ev.NewOrderID, side, ev.Price, ev.Size, ev.Ts, ev.Seq) { // a replace loses priority (EVT-6)
 			r.DuplicateAdds++
 		}
@@ -326,4 +332,17 @@ func (b *Book) Orders() []OrderInfo {
 		return out[i].Seq < out[j].Seq
 	})
 	return out
+}
+
+// HiddenPassiveSide infers the passive side of a hidden execution at price from the displayed book just before it
+// (EVT-7): at or below the best bid a hidden bid was hit, at or above the best ask a hidden ask was lifted; strictly
+// inside the spread (or against an empty side) it is unknown: event.None.
+func (b *Book) HiddenPassiveSide(price int64) int8 {
+	if bid, _, ok := b.BestBid(); ok && price <= bid {
+		return event.Bid
+	}
+	if ask, _, ok := b.BestAsk(); ok && price >= ask {
+		return event.Ask
+	}
+	return event.None
 }

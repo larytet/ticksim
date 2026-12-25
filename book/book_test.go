@@ -120,6 +120,11 @@ func TestBOOK4_IntegrityCounts(t *testing.T) {
 		ev(event.Add, 1050, 2, event.Bid, px, 100),        // duplicate add
 	)
 	r := b.Finish()
+	b2 := New()
+	apply(b2, ev(event.Add, 1, 1, event.Bid, px, 0), ev(event.TradeHidden, 2, 0, event.None, px, 300), ev(event.Add, 3, 2, event.Ask, px+100, 100), ev(event.Exec, 4, 2, event.Ask, px+100, 100))
+	if r2 := b2.Finish(); r2.ZeroSizeAdds != 1 || r2.SharesByKind[event.TradeHidden] != 300 || r2.SharesByKind[event.Exec] != 100 {
+		t.Fatalf("zero adds / shares by kind: %+v", r2)
+	}
 	if r.UnknownOrder[event.Exec] != 1 || r.UnknownExecs() != 1 || r.SideMismatch != 1 || r.NegativeSize != 1 || r.DuplicateAdds != 1 {
 		t.Fatalf("%+v", r)
 	}
@@ -254,4 +259,19 @@ func synthetic(n int) []event.Event {
 		evs = append(evs, e)
 	}
 	return evs
+}
+
+// TEST-E-6 (inference part): the passive side of a hidden print.
+func TestEVT7_HiddenPassiveSide(t *testing.T) {
+	b := New()
+	apply(b, ev(event.Add, 1, 1, event.Bid, px, 100), ev(event.Add, 1, 2, event.Ask, px+200, 100))
+	cases := map[int64]int8{px: event.Bid, px - 100: event.Bid, px + 200: event.Ask, px + 300: event.Ask, px + 100: event.None}
+	for price, want := range cases {
+		if got := b.HiddenPassiveSide(price); got != want {
+			t.Errorf("price %d: %d want %d", price, got, want)
+		}
+	}
+	if New().HiddenPassiveSide(px) != event.None {
+		t.Error("empty book must be unknown")
+	}
 }
