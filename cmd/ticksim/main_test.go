@@ -74,3 +74,22 @@ func TestCLI_Empirical(t *testing.T) {
 		}
 	}
 }
+
+// Flags may come before the command, between the arguments or after them.
+func TestCLI_FlagsAnywhere(t *testing.T) {
+	for _, args := range [][]string{
+		{"--data", "../../testdata/sample", "integrity", "2026-01-05", "TEST"},
+		{"integrity", "--data", "../../testdata/sample", "2026-01-05", "TEST"},
+		{"integrity", "2026-01-05", "TEST", "--data", "../../testdata/sample"},
+		{"integrity", "2026-01-05", "--data", "../../testdata/sample", "TEST"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if rc := run(context.Background(), args, &stdout, &stderr); rc != 0 || !strings.Contains(stdout.String(), "TEST") {
+			t.Fatalf("%v: rc=%d out=%s err=%s", args, rc, stdout.String(), stderr.String())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run(context.Background(), []string{"--data", "x"}, &stdout, &stderr); rc != exitUsage {
+		t.Fatalf("no command: rc=%d", rc)
+	}
+}

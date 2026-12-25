@@ -29,7 +29,7 @@ import (
 
 const version = "0.1.0"
 
-const usage = `usage: ticksim COMMAND [flags] ARGS
+const usage = `usage: ticksim COMMAND ARGS [flags]
 
 commands:
   version
@@ -41,7 +41,7 @@ commands:
   sample --out DIR DAY SYMBOL      cut a few milliseconds of a day into DIR/stream/SYMBOL/DAY.parquet
   empirical --out DIR DAY SYMBOL... the fate of every real order: DIR/SYMBOL/DAY/*.parquet and a summary
 
-flags (before the arguments):
+flags (anywhere: before or after the command and its arguments; "--" ends the flags):
                      (env TICKSIM_DFS_DIR: the datafeedfs directory, default ~/datafeedfs; the next three
                      default under it)
   --mount DIR        datafeedfs mount            (env TICKSIM_DFS_MOUNT, default DIR/mnt)
@@ -111,14 +111,27 @@ func parse(name string, args []string, getenv func(string) string, stderr io.Wri
 	fs.Float64Var(&o.rebate, "rebate", 0.0020, "")
 	fs.IntVar(&o.jobs, "j", runtime.NumCPU(), "")
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	// flags may come anywhere: the standard flag package stops at the first argument, so parse again after each one
+	rest := args
+	for {
+		if err := fs.Parse(rest); err != nil {
+			return nil, err
+		}
+		rest = fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		if len(args) > len(rest) && args[len(args)-len(rest)-1] == "--" {
+			o.args = append(o.args, rest...)
+			break
+		}
+		o.args = append(o.args, rest[0])
+		rest = rest[1:]
 	}
 	var err error
 	if o.pull, err = dfs.ParsePullMode(*pull); err != nil {
 		return nil, err
 	}
-	o.args = fs.Args()
 	return o, nil
 }
 
@@ -131,18 +144,23 @@ func runEnv(ctx context.Context, args []string, getenv func(string) string, stdo
 		fmt.Fprint(stdout, usage)
 		return exitOK
 	}
-	cmd := args[0]
-	if cmd == "version" {
-		fmt.Fprintln(stdout, "ticksim", version)
-		return exitOK
-	}
-	o, err := parse(cmd, args[1:], getenv, stderr)
+	o, err := parse("ticksim", args, getenv, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
 		fmt.Fprintln(stderr, "ticksim:", err)
 		return exitUsage
+	}
+	if len(o.args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return exitUsage
+	}
+	cmd := o.args[0]
+	o.args = o.args[1:]
+	if cmd == "version" {
+		fmt.Fprintln(stdout, "ticksim", version)
+		return exitOK
 	}
 	if o.cpuProf != "" {
 		f, err := os.Create(o.cpuProf)
