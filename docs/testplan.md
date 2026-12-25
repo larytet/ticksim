@@ -1,0 +1,135 @@
+# ticksim: test plan
+
+Every requirement in `docs/requirements.md` is covered by at least one test below. Each test has an id, a level, and
+the place where it runs:
+
+- **unit**: hand-written inputs, runs anywhere (`go test ./...`), no datafeedfs needed.
+- **sample**: small fixed parquet files committed under `testdata/`, runs anywhere.
+- **host**: real data from the datafeedfs cache on the test host, run by `make remote-test`. It is skipped, not
+  failed, when its symbol and day are not cached, and it never triggers a pull (ENV-3).
+- **bench**: `go test -bench` on the host, compared with the PERF targets.
+
+The test names are Go test functions; the ids appear in their names (`TestDATA4_PullBatchesOneDay`, ...).
+
+## How to run
+
+```
+make test            # unit + sample tests, locally
+make remote-test     # build static test binaries, copy them to the host, run unit + sample + host tests there
+make remote-bench    # the benchmarks on the host
+make e2e             # the CI end-to-end test in Docker Compose
+```
+
+## D. Data access (step 1)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-D-1 | unit | Detecting cached files on a fake mount: size > 0 is cached, size 0 is missing, a missing directory is missing. No file is opened (checked with a recording filesystem). | DATA-3, DATA-5 |
+| TEST-D-2 | unit | Pull planning: missing (symbol, day) pairs are grouped into one `prefetch --kind stream` call per day with all of that day's symbols, sorted. A fake `datafeedfs-go` script records its arguments. | DATA-4 |
+| TEST-D-3 | unit | Pull modes: `block` waits for the fake prefetch and then reads; `async` exits with status 3 and lists what is pending; `never` fails and lists the missing files. | DATA-4 |
+| TEST-D-4 | unit | A failed pass (non-zero exit, or `failed` in a fake `/.status`) is an error that names the day and the log. No retry. | DATA-4 |
+| TEST-D-5 | sample | An empty table (a symbol without trading that day) reads as an empty, valid day. | DATA-4 |
+| TEST-D-6 | unit | Settings: flags override the environment, which overrides the defaults; `--feed` builds the per-feed path. | DATA-6 |
+| TEST-D-7 | sample | `--data DIR` reads the local layout; a missing file there is an error, never a pull. | DATA-7 |
+| TEST-D-8 | host | On the host, `ticksim days` and `ticksim symbols` list without opening any file: the datafeedfs `/.status` shows no new pass before and after. | DATA-5 |
+
+## E. Adapter (step 1)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-E-1 | unit | Each stream event letter maps to the right kind, side and size (table in EVT-2), including `U` with both ids and `P`/`Q` with ref 0. | EVT-1, EVT-2 |
+| TEST-E-2 | unit | Price conversion: 123.4567 becomes 1234567; 0.0001 becomes 1; a price that is off-grid by more than 1e-6 is an error; NaN is allowed only where the price is not used. | EVT-3 |
+| TEST-E-3 | unit | A decreasing `(ts, seq)` is an error; gaps in `seq` are not. | EVT-5 |
+| TEST-E-4 | sample | Read a committed sample parquet (written in the datafeedfs schema by a test helper) and compare it with the expected event list. | DATA-2, EVT-1 |
+| TEST-E-5 | host | For each reference day, every row converts without an error, and the counts by kind equal a count made directly on the parquet columns. | DATA-2, EVT-2 |
+
+## B. Book and integrity (step 1)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-B-1 | unit | FIFO: three adds at one price, one execute on the first, then the queue order and sizes. Same nanosecond, different seq: seq order. | BOOK-1, BOOK-2 |
+| TEST-B-2 | unit | REDUCE keeps priority; REPLACE (even a size-down at the same price) goes to the back; CANCEL removes; EXEC to zero removes; an emptied level disappears and the best price moves. | BOOK-2, EVT-6 |
+| TEST-B-3 | unit | TRADE_HIDDEN and CROSS leave the book unchanged. | BOOK-2 |
+| TEST-B-4 | unit | Integrity: events on unknown orders, negative sizes, side mismatch, and a crossed book are each counted, and the book is not repaired; crossed time is summed in ns. | BOOK-3, BOOK-4 |
+| TEST-B-5 | host | Cross-check: at every `Q` and `T` row of the datafeedfs `tick` file for the reference day (if cached), the rebuilt best bid, ask and sizes equal the tick row joined on `seq`. Target: zero mismatches. | BOOK-2, BOOK-6 |
+| TEST-B-6 | unit | Usable day: a pass log with seq gaps, or unknown executions above 0.01%, marks the day unusable. | BOOK-5 |
+| TEST-B-7 | host | `ticksim integrity` on every reference day: a usable day, and unknown-order events listed (expected near zero, because datafeedfs tracks orders from the start of the pcap). | BOOK-4, BOOK-5 |
+| TEST-B-8 | unit | Snapshot of the top N levels and of the queue of one level. | BOOK-6 |
+
+## M. Empirical tables (step 2)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-M-1 | unit | On a hand-written day with known fates (filled after 2 ms, partly filled, cancelled, live at the close): the fate, time to first and full fill, rank and shares ahead at arrival are exact. | EMP-1 |
+| TEST-M-2 | unit | Fill probability within the horizons, on a constructed set: the buckets and counts are exact. | EMP-2 |
+| TEST-M-3 | unit | Midpoint first-print time, markouts at each horizon, and maker income on constructed data. | EMP-3, EMP-4, EMP-5 |
+| TEST-M-4 | unit | Arrival race counts after a new level forms. | EMP-6 |
+| TEST-M-5 | host | `ticksim empirical` on the reference days: tables are written; sanity bounds (probabilities in [0,1] and rising with the horizon, fills do not exceed executed volume). | EMP-1..7 |
+
+## O. Overlay (steps 3 and 4)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-O-1 | unit | Latency: an action on event m takes effect after all events with ts <= ts(m) + delay; arrival-cost counts. | OVL-1, OVL-2 |
+| TEST-O-2 | unit | Queue within one nanosecond: we go behind a same-ts order with a lower seq. | OVL-3, VAL-1 |
+| TEST-O-3 | unit | Shares ahead fall by exactly the cancel, reduce or execution of an order ahead; orders added later are behind. | OVL-3 |
+| TEST-O-4 | unit | Rule 1: an execution against an order ahead is not a fill. | OVL-4 |
+| TEST-O-5 | unit | Rule 3: a trade through fills us first, up to its size. | OVL-4, VAL-1 |
+| TEST-O-6 | unit | Rule 5: the quote moves to or through our price without a print: no fill. | OVL-4, VAL-1 |
+| TEST-O-7 | unit | Rule 6: a hidden execution does not fill us and is counted as traded past us. | OVL-4, VAL-1 |
+| TEST-O-8 | unit | Rule 7: a partial fill keeps its place for the remainder. | OVL-4, VAL-1 |
+| TEST-O-9 | unit | Cancel race: an execution before `ts + t_cancel` fills us and is counted. | OVL-6, VAL-1 |
+| TEST-O-10 | unit | Alone at a new price, and a recorded order reaching that price first takes the front. | OVL-3, VAL-1 |
+| TEST-O-11 | unit | Replace loses priority for our order too. | EVT-6, VAL-1 |
+| TEST-O-12 | unit | Rule 2 (step 4): an execution against an order behind us fills us first; the recorded order keeps the rest. | OVL-4 |
+| TEST-O-13 | unit | Rule 4 (step 4): alone inside, a marketable order at the old touch fills us first. | OVL-4 |
+| TEST-O-14 | unit | Taking orders (step 4): consume level by level, never more than displayed; recovery after the next event at that level. | OVL-5 |
+| TEST-O-15 | unit | With rules 2 and 4 off, those fills disappear and nothing else changes. | OVL-7 |
+
+## V. Validation (steps 3 to 5)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-V-1 | host | Back shadow on a seeded random sample of 100,000 real orders per reference day: mismatch rate reported; target 0. | VAL-2 |
+| TEST-V-2 | host | Front shadow on the same sample: no clone fills later or smaller than its real order. | VAL-3 |
+| TEST-V-3 | host | Calibration (step 5): clone fill probability and time to fill against the empirical tables, binomial test at 99%, by bucket. | VAL-4 |
+| TEST-V-4 | host | Conservation (step 4) on a full simulated day: violations equal the reported rule 2 and 4 displacement, and nothing else. | VAL-5 |
+| TEST-V-5 | sample | Determinism: run twice and compare the output files byte for byte. | VAL-6, C-3 |
+| TEST-V-6 | sample | Shadow tests on the committed sample, so CI covers them without the host. | VAL-2, VAL-3 |
+
+## S. Strategy and outputs (step 5)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-S-1 | unit | The strategy sees the book as of `ts - t_decide`, never later. | STR-1 |
+| TEST-S-2 | unit | Multi-symbol merge order by `(ts, seq)`; netted inventory. | STR-2 |
+| TEST-S-3 | sample | Output tables have their columns, and the totals restricted to rules 1 and 3 are present. | OUT-1 |
+| TEST-S-4 | sample | Each stress flag changes what it should change and nothing else. | OUT-2 |
+| TEST-S-5 | host | `ticksim run` with the example strategy over the reference days, including the latency curve. | OUT-1, OUT-3 |
+
+## P. Performance (every step)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-P-1 | bench | Parquet to events, events per second, on the largest cached reference file. | PERF-1 |
+| TEST-P-2 | bench | Book rebuild with integrity, events per second. | PERF-2 |
+| TEST-P-3 | bench | Overlay run with the example strategy, events per second (step 3 on). | PERF-3 |
+| TEST-P-4 | host | Peak memory (`/usr/bin/time -v`) for the largest reference day. | PERF-4 |
+| TEST-P-5 | host | `ticksim integrity` on all reference (symbol, day) pairs in parallel: wall time against 1 core times the number of pairs. | PERF-5 |
+| TEST-P-6 | bench | Decoding one stream file with 1 worker and with all cores: the speed-up is reported; the events are identical. | PERF-5, C-3 |
+
+## C. Continuous integration (step 1a)
+
+| id | level | checks | covers |
+|---|---|---|---|
+| TEST-C-1 | unit | `ticksim sample` from the start of a hand-written day has no snapshot and exactly the first messages; from a later start: the snapshot holds exactly the orders live at the window start, with their remaining sizes and original (ts, seq); the window holds exactly the messages inside it; the result rebuilds to the same book as the full day at the window end. | CI-4 |
+| TEST-C-2 | e2e | In Docker Compose, `ticksim integrity --data /data --pull never 2019-06-04 AAPL` exits 0 and reports the day usable. | CI-2, CI-3 |
+| TEST-C-3 | e2e | On one CPU, `--timing` events per second are at or above `e2e/perf_floor`. | CI-5 |
+| TEST-C-4 | ci | The workflow runs the unit tests and the e2e job on every push, with LFS checkout. | CI-1 |
+
+## Reference data
+
+`testdata/reference_days.txt` lists the (day, symbols) pairs used by the host tests. The first is 2026-12-21:
+A, AAPL, NVDA, SPY, pulled once with
+`datafeedfs-go prefetch --kind stream config.toml 2026-12-21 AAPL SPY NVDA A`.
+Before a new day is added to the list, it is pulled explicitly (`ticksim pull`).

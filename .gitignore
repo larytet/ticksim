@@ -1,0 +1,4 @@
+bin/
+*.test
+*.prof
+.ticksim.local
