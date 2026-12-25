@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"testing"
@@ -56,8 +57,8 @@ func TestVAL2_ShadowCatchesViolation(t *testing.T) {
 // TEST-V-6: shadow tests on the committed samples, so CI runs them without the host.
 func TestVAL6_ShadowSamples(t *testing.T) {
 	for _, f := range []string{"../testdata/sample/stream/TEST/2026-01-05.parquet", "../testdata/e2e/stream/AAPL/2019-06-04.parquet"} {
-		if st, err := os.Stat(f); err != nil || st.Size() < 1000 && f[len(f)-15:] == "6-04.parquet" {
-			t.Logf("%s: not here or an LFS pointer: skipped", f)
+		if b, err := os.ReadFile(f); err != nil || bytes.HasPrefix(b, []byte("version https://git-lfs")) {
+			t.Logf("%s: not here or an LFS pointer (checked out without LFS): skipped", f)
 			continue
 		}
 		evs, err := dfs.ReadStream(f)
