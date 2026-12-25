@@ -300,8 +300,8 @@ cache:
 - **CI-5 One quick performance check.** The e2e container is limited to one CPU (`cpus: 1`, `GOMAXPROCS=1`).
   `ticksim integrity --timing` repeats the read and the rebuild of the sample for at least two seconds and prints
   events per second on stderr (never on stdout, so the report stays deterministic, C-3). The check fails only on a
-  dramatic drop: below the floor in `e2e/perf_floor`, set at about a third of the single-core speed measured when
-  the floor was last set. It is a guard against regressions such as an accidental quadratic path, not a benchmark;
+  dramatic drop: below the floor in `e2e/perf_floor`, set at about a third of the single-core speed measured on the
+  GitHub runner when the floor was last set (`TICKSIM_PERF_FLOOR` overrides it for a local run on a busy machine). It is a guard against regressions such as an accidental quadratic path, not a benchmark;
   the benchmarks are PERF-6.
 
 ## 11. Out of scope for version 1

@@ -1,4 +1,5 @@
 # minimum events/s of `ticksim integrity --timing` on the e2e sample, one core (requirements CI-5).
-# Set to about a third of the speed measured when it was set (418,116 events/s, 2026-12-25); with a 1,352-row
-# sample, per-file overhead dominates, so this guards against dramatic regressions, it is not a benchmark.
-140000
+# About a third of the speed on the GitHub runner when it was set (3,345,191 events/s, 2026-12-25). A busy
+# machine can be much slower (418,116 on a loaded laptop): set TICKSIM_PERF_FLOOR there. With a 1,352-row
+# sample, per-file overhead dominates: this guards against dramatic regressions, it is not a benchmark.
+1000000
