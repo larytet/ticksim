@@ -1,0 +1,13 @@
+# End-to-end test (requirements CI-2, CI-3, CI-5):
+#   docker compose -f e2e/docker-compose.yml up --build --exit-code-from e2e
+services:
+  e2e:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    cpus: 1                 # the performance check runs on one core
+    environment:
+      GOMAXPROCS: "1"
+    network_mode: none      # no datafeedfs, no test host: the sample only
+    volumes:
+      - ../testdata/e2e:/data:ro
